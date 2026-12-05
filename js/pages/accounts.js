@@ -30,9 +30,10 @@ let BUSINESS_PARTNERS = [];
 let staffSecurityLedger = [], staffSecurityReady = false, securityRefundVouchers = new Set();
 let staffAdvanceBalances = [], staffAdvanceReady = false, staffAdvanceDataError = '';
 let staffAdvanceRecoveryCounts = new Map(), staffAdvancesByVoucher = new Map();
-let payrollWaiverCandidates = [], payrollWaiverRequests = [], payrollWaiverDataError = '';
+let payrollWaiverCandidates = [], payrollWaiverRequests = [], payrollWaiverDataError = '', payrollWaiverDataLoaded = false, payrollWaiverLoadPromise = null;
 let dbLimit = 300;
 let dbSelectedEntries = new Set();
+let accountsRefreshTimer = 0;
 let editingId = null, entryKind = 'receipt';
 document.addEventListener('shibra:me-ready', updatePartnerWithdrawalAccess);
 document.addEventListener('shibra:me-ready', updateFixedAssetAccess);
@@ -44,8 +45,8 @@ const ymd = d => d.toLocaleDateString('en-CA');
 const todayStr = () => ymd(new Date());
 function parseYmd(s) { let [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); }
 function fmtDate(s) { return s ? parseYmd(s).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'; }
-function showLoading(t) { $('loadingText').innerText = t || 'Loading...'; $('loadingOverlay').classList.remove('hidden'); }
-function hideLoading() { $('loadingOverlay').classList.add('hidden'); }
+function showLoading(t) { sbShowLoadingIndicator(t); }
+function hideLoading() { sbHideLoadingIndicator(); }
 function toast(msg, ok) { UI.toast(msg, ok !== false); }
 function confirmBox(message, okLabel, onOk) { UI.confirm(message, { ok: okLabel || undefined }).then(v => { if (v) onOk(); }); }
 
@@ -174,18 +175,18 @@ function normalize(row, idx) {
     return e;
 }
 
-async function initAccounts() {
+async function initAccounts(backgroundRefresh = false) {
     _bd = null;
-    showLoading('Loading accounts...');
+    if(!backgroundRefresh) showLoading('Loading accounts...');
     const settingsPromise = loadSettingLists();
     try {
         let [L, [aRes, fRes, securityRes, advancesRes, advancePayrollRes]] = await Promise.all([
             settingsPromise,
             Promise.all([
-                ERP.db.request('accounts', 'select=*&order=date.asc,voucher_id.asc'),
+                ERP.db.request('accounts', ERP.db.accountLedgerQuery),
                 ERP.db.request('fees', 'select=voucher_id,admis_no,student_name,class,period,type'),
                 ERP.db.request('staff_security_ledger', 'select=staff_id,staff_name,entry_type,amount,transaction_date,salary_month,voucher_id,notes'),
-                ERP.db.request('staff_salary_advances', 'select=id,staff_id,staff_name,principal'),
+                ERP.db.request('staff_salary_advances', 'select=id,staff_id,staff_name,principal,voucher_id'),
                 ERP.db.request('staff_advance_payroll_recoveries', 'select=advance_id,recovered_amount,recovery_count')
             ])
         ]);
@@ -242,13 +243,36 @@ async function initAccounts() {
         billEntries = allE.filter(e => e.kind === 'bill_raised' || e.kind === 'bill_received');
         entries = allE.filter(e => e.kind !== 'bill_raised' && e.kind !== 'bill_received');
         if(!$('gFrom').value) applyPreset();
-        await loadPayrollWaiverData();
         renderAll();
     } catch (e) {
         console.error(e);
         toast('Could not load data. Check your internet connection or API settings.', false);
     }
-    hideLoading();
+    if(!backgroundRefresh) hideLoading();
+}
+
+window.addEventListener('sb:data-cache-updated', event => {
+    const table = event.detail && event.detail.table;
+    if(table === 'payroll_waiver_requests') {
+        payrollWaiverDataLoaded = false;
+        if(currentTab() === 'waivers') ensurePayrollWaiverData();
+        return;
+    }
+    if(!['accounts', 'fees', 'settings', 'staff_security_ledger', 'staff_salary_advances', 'staff_advance_payroll_recoveries'].includes(table)
+        || document.visibilityState === 'hidden') return;
+    clearTimeout(accountsRefreshTimer);
+    accountsRefreshTimer = setTimeout(() => initAccounts(true), 600);
+});
+
+function ensurePayrollWaiverData() {
+    if(payrollWaiverDataLoaded) return Promise.resolve();
+    if(!payrollWaiverLoadPromise) {
+        $('payrollWaiverRequestList').innerHTML = '<p class="text-sm text-slate-500">Loading waiver requests...</p>';
+        payrollWaiverLoadPromise = loadPayrollWaiverData()
+            .catch(error => console.error('Could not render payroll waiver data:', error))
+            .finally(() => { payrollWaiverLoadPromise = null; });
+    }
+    return payrollWaiverLoadPromise;
 }
 
 async function loadPayrollWaiverData() {
@@ -281,6 +305,7 @@ async function loadPayrollWaiverData() {
             payrollWaiverDataError = error.message || 'Could not load payroll waiver data.';
             console.error('Could not load payroll waiver data:', error);
         }
+        payrollWaiverDataLoaded = true;
         renderPayrollWaiverTab();
 }
 
@@ -603,7 +628,7 @@ function showTab(t) {
         if (!fixedAssetsLoaded) loadFixedAssets();
         else renderFixedAssets();
     }
-    else if (t === 'waivers') renderPayrollWaiverTab();
+    else if (t === 'waivers') ensurePayrollWaiverData();
     const names = { overview: 'Overview', daybook: 'Daybook', fees: 'Fee Collection', heads: 'Heads Summary', wallets: 'Cash & Bank', dues: 'Receivable / Payable', assets: 'Purchases / Assets', waivers: 'Payroll Waivers' };
     let r = getRange();
     $('printTitle').innerText = `${names[t]} — ${fmtDate(r.from)} to ${fmtDate(r.to)} (${r.wallet === 'ALL' ? 'All accounts' : WALLETS[r.wallet].label})`;
@@ -951,7 +976,9 @@ function exportWalletsCsv() {
 // ====================================================================================
 function genVoucherNo(kind) {
     let id;
-    do { id = KIND_META[kind].prefix + Math.floor(100000 + Math.random() * 900000); } while(entryById[id]);
+    do {
+        id = KIND_META[kind].prefix + Date.now() + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
+    } while(entryById[id]);
     return id;
 }
 function setEntryKind(kind) {
@@ -1812,7 +1839,7 @@ function deleteEntry(id) {
     if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
  if(e.kind === 'bill_raised' || e.kind === 'bill_received') { const n = entries.filter(x => x.billRef === e.id).length; if(n) { toast(`This bill has ${n} receipt/payment entr${n > 1 ? 'ies' : 'y'}. Delete those first.`, false); return; } }
     let msg = id.toUpperCase().startsWith('ADV-')
-        ? `Staff advance voucher ${e.id} (PKR ${fmt(e.amount)}) will be permanently deleted.\n\nAfter deleting it here, return to Staff and delete the advance record.`
+        ? `Staff advance voucher ${e.id} (PKR ${fmt(e.amount)}) and its linked advance record will be permanently deleted together.`
         : e.isFee
         ? `This is a fee payment for ${e.fee.student || 'a student'} (PKR ${fmt(e.amount)}, ${e.fee.period || ''}).\n\nDeleting it will reopen the balance on the Fee Vouchers page.\n\nDelete it?`
         : `${KIND_META[e.kind].label} voucher ${e.id} (PKR ${fmt(e.amount)}) will be permanently deleted. Delete it?`;
@@ -1820,15 +1847,30 @@ function deleteEntry(id) {
         showLoading('Deleting...');
         try {
             let c = getSupabaseConfig();
-            let res = await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', headers: sbHeaders({ "Prefer": "return=representation" }) });
-            if(!res.ok) { hideLoading(); toast('Could not delete: ' + await res.text(), false); return; }
-            let gone = await res.json();
-            if(!Array.isArray(gone) || gone.length === 0) { hideLoading(); toast('Entry was not deleted (check permissions / RLS).', false); return; }
-            toast(id.toUpperCase().startsWith('ADV-')
-                ? 'Advance voucher deleted. Return to Staff to delete its advance record.'
-                : 'Entry deleted.');
+            const isAdvance = id.toUpperCase().startsWith('ADV-');
+            const res = isAdvance
+                ? await fetch(`${c.url}/rest/v1/rpc/app_delete_staff_salary_advance`, {
+                    method: 'POST',
+                    headers: sbHeaders({ "Content-Type": "application/json" }),
+                    body: JSON.stringify({
+                        p_advance_id: (staffAdvancesByVoucher.get(id.toUpperCase()) || {}).id || null,
+                        p_voucher_id: id
+                    })
+                })
+                : await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(id)}`, {
+                    method: 'DELETE', headers: sbHeaders({ "Prefer": "return=representation" })
+                });
+            if(!res.ok) throw new Error(await res.text());
+            const deleted = await res.json();
+            if(isAdvance) {
+                if(!deleted || deleted.deleted !== true || String(deleted.voucher_id || '').toUpperCase() !== id.toUpperCase())
+                    throw new Error('Database did not confirm deletion of the linked advance and voucher.');
+            } else if(!Array.isArray(deleted) || deleted.length === 0) {
+                throw new Error('Entry was not deleted (check permissions / RLS).');
+            }
+            toast(isAdvance ? 'Advance voucher and linked record deleted.' : 'Entry deleted.');
             await initAccounts();
-        } catch (err) { hideLoading(); toast('Connection error.', false); }
+        } catch (err) { hideLoading(); toast('Could not delete: ' + (err.message || 'connection error'), false); }
     });
 }
 
