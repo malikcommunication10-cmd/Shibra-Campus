@@ -1058,15 +1058,6 @@ function advanceRecovered(advance) {
     return Math.round(payroll.filter(row => Number(row.advanceId) === Number(advance.id))
         .reduce((sum, row) => sum + row.advance, 0) * 100) / 100;
 }
-async function getAdvanceVoucher(config, voucher) {
-    const response = await fetch(`${config.url}/rest/v1/accounts?select=*&voucher_id=eq.${encodeURIComponent(voucher)}`, {
-        headers: sbHeaders()
-    });
-    if(!response.ok) throw new Error('Could not verify advance account voucher: ' + await response.text());
-    const rows = await response.json();
-    if(!Array.isArray(rows)) throw new Error('Advance account voucher response was not a list.');
-    return rows;
-}
 function scheduledAdvance(staffId, month) {
     const advance = staffAdvances
         .filter(row => row.staff_id === staffId && row.effective_month <= month && advanceOutstanding(row) > 0)
@@ -2589,21 +2580,20 @@ function deleteStaffAdvance(id) {
     if(payroll.some(row => Number(row.advanceId) === Number(advance.id))) {
         toast('This advance has payroll recoveries. Keep its audit record; it cannot be deleted.', false); return;
     }
-    confirmBox(`Delete the PKR ${fmt(advance.principal)} advance for ${advance.staff_name}?\n\n${advance.voucher_id ? `If voucher ${advance.voucher_id} still exists, delete it from Accounts first. The Staff page will never delete the voucher for you.` : 'No linked Accounts voucher exists for this older advance.'}`, 'Delete advance', async () => {
-        showLoading('Checking advance account voucher...');
+    confirmBox(`Delete the PKR ${fmt(advance.principal)} advance for ${advance.staff_name} and its linked Accounts voucher${advance.voucher_id ? ` (${advance.voucher_id})` : ''}? This is blocked if payroll recovery has been posted.`, 'Delete advance', async () => {
+        showLoading('Deleting advance and account voucher...');
         try {
             const c = getSupabaseConfig();
-            const voucherRows = advance.voucher_id ? await getAdvanceVoucher(c, advance.voucher_id) : [];
-            if(voucherRows.length)
-                throw new Error(`Delete voucher ${advance.voucher_id} from Accounts first, then delete this advance here.`);
-            const response = await fetch(`${c.url}/rest/v1/staff_salary_advances?id=eq.${encodeURIComponent(advance.id)}`, {
-                method: 'DELETE', headers: sbHeaders({ Prefer: 'return=representation' })
+            const response = await fetch(`${c.url}/rest/v1/rpc/app_delete_staff_salary_advance`, {
+                method: 'POST',
+                headers: sbHeaders(JSON_H),
+                body: JSON.stringify({ p_advance_id: Number(advance.id), p_voucher_id: advance.voucher_id || null })
             });
             if(!response.ok) throw new Error('Could not delete staff advance: ' + await response.text());
-            const deletedAdvances = await response.json();
-            if(!Array.isArray(deletedAdvances) || !deletedAdvances.length)
-                throw new Error('Advance deletion was not confirmed; refresh and check the record.');
-            toast(advance.voucher_id ? 'Advance record deleted; its Accounts voucher had already been deleted.' : 'Advance record deleted.');
+            const result = await response.json();
+            if(!result || result.deleted !== true || Number(result.advance_id) !== Number(advance.id))
+                throw new Error('Database did not confirm deletion of the advance and linked voucher.');
+            toast(advance.voucher_id ? `Advance and voucher ${advance.voucher_id} deleted.` : 'Advance record deleted.');
             await initStaff();
             showTab('staff');
         } catch(error) {
