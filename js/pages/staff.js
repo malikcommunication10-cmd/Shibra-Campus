@@ -801,6 +801,7 @@ notify pgrst, 'reload schema';`;
 //  STATE + HELPERS
 // ====================================================================================
 let staff = [], staffByKey = {}, payroll = [], payById = {}, payMap = {}, staffAdvances = [];
+let advanceSaveRequestId = null, advanceSaveRequestKey = '';
 let staffExt = false, payrollOk = false, payrollPaymentAmountOk = false, paymentHistoryOk = false, attendanceOk = false, securityOk = false, incrementsOk = false, staffDeviceIdSetupOk = false, advanceOk = false;
 let payrollPaymentHistory = [];
 let payrollWaiverRequests = [], payrollWaiverRequestsReady = false, payrollWaiverRequestsError = '';
@@ -1057,16 +1058,6 @@ function advanceRecovered(advance) {
     return Math.round(payroll.filter(row => Number(row.advanceId) === Number(advance.id))
         .reduce((sum, row) => sum + row.advance, 0) * 100) / 100;
 }
-function advanceVoucherNo() {
-    return `ADV-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-}
-function advanceVoucherPayload(row) {
-    return Object.fromEntries(
-        ['voucher_id', 'from_account', 'to_account', 'description', 'amount_in', 'amount_out', 'date', 'remarks']
-            .filter(key => Object.prototype.hasOwnProperty.call(row, key))
-            .map(key => [key, row[key]])
-    );
-}
 async function getAdvanceVoucher(config, voucher) {
     const response = await fetch(`${config.url}/rest/v1/accounts?select=*&voucher_id=eq.${encodeURIComponent(voucher)}`, {
         headers: sbHeaders()
@@ -1075,23 +1066,6 @@ async function getAdvanceVoucher(config, voucher) {
     const rows = await response.json();
     if(!Array.isArray(rows)) throw new Error('Advance account voucher response was not a list.');
     return rows;
-}
-async function rollbackAdvanceVoucher(config, voucher, oldRows) {
-    if(oldRows && oldRows.length) {
-        for(const row of oldRows) {
-            const filter = row.id !== undefined ? `id=eq.${encodeURIComponent(row.id)}` : `voucher_id=eq.${encodeURIComponent(voucher)}`;
-            const response = await fetch(`${config.url}/rest/v1/accounts?${filter}`, {
-                method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-                body: JSON.stringify(advanceVoucherPayload(row))
-            });
-            if(!response.ok) throw new Error(`Advance save failed and voucher ${voucher} could not be restored: ${await response.text()}`);
-        }
-        return;
-    }
-    const response = await fetch(`${config.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(voucher)}`, {
-        method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-    });
-    if(!response.ok) throw new Error(`Advance save failed and new voucher ${voucher} could not be removed: ${await response.text()}`);
 }
 function scheduledAdvance(staffId, month) {
     const advance = staffAdvances
@@ -2563,55 +2537,39 @@ async function saveStaffAdvance() {
     }
     showLoading(editing ? 'Updating staff advance and account voucher...' : 'Recording advance and account voucher...');
     try {
-        const c = getSupabaseConfig(), voucher = old && old.voucher_id ? old.voucher_id : advanceVoucherNo();
-        const oldVoucherRows = old && old.voucher_id ? await getAdvanceVoucher(c, old.voucher_id) : [];
-        if(old && old.voucher_id && !oldVoucherRows.length)
-            throw new Error(`Account voucher ${old.voucher_id} is missing; advance was not changed. Reconcile this record in Accounts first.`);
-        const voucherPayload = {
-            voucher_id: voucher, from_account: wallet, to_account: 'Staff Salary Advance',
-            description: `Staff salary advance: ${member.name}`,
-            amount_in: 0, amount_out: principal, date: disbursedDate, remarks: notes || null
-        };
-        let voucherWritten = false, voucherCreated = !old || !old.voucher_id;
-        if(voucherCreated) {
-            const response = await fetch(`${c.url}/rest/v1/accounts`, {
-                method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-                body: JSON.stringify(voucherPayload)
-            });
-            if(!response.ok) throw new Error('Could not post advance in Accounts: ' + await response.text());
-            voucherWritten = true;
-        } else {
-            const response = await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(voucher)}`, {
-                method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
-                body: JSON.stringify(voucherPayload)
-            });
-            if(!response.ok) throw new Error('Could not update advance Accounts voucher: ' + await response.text());
-            const updated = await response.json();
-            if(!Array.isArray(updated) || !updated.length) throw new Error('Advance voucher was not updated; record remains unchanged.');
-            voucherWritten = true;
+        const c = getSupabaseConfig();
+        const requestKey = JSON.stringify({
+            id: editingAdvanceId, staffId, principal, monthly, effectiveMonth, disbursedDate, wallet, notes
+        });
+        if(!advanceSaveRequestId || advanceSaveRequestKey !== requestKey) {
+            if(!window.crypto || typeof window.crypto.randomUUID !== 'function')
+                throw new Error('Secure advance request IDs are unavailable in this browser. Update the browser and retry.');
+            advanceSaveRequestId = window.crypto.randomUUID();
+            advanceSaveRequestKey = requestKey;
         }
-        const recordPayload = {
-            staff_id: member.staffId, staff_name: member.name, principal, monthly_deduction: monthly,
-            effective_month: effectiveMonth, disbursed_date: disbursedDate,
-            disbursement_account: wallet, voucher_id: voucher, notes: notes || null
-        };
-        const response = editing
-            ? await fetch(`${c.url}/rest/v1/staff_salary_advances?id=eq.${encodeURIComponent(old.id)}`, {
-                method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }), body: JSON.stringify(recordPayload)
+        const response = await fetch(`${c.url}/rest/v1/rpc/app_save_staff_salary_advance`, {
+            method: 'POST',
+            headers: sbHeaders(JSON_H),
+            body: JSON.stringify({
+                p_advance_id: editingAdvanceId,
+                p_staff_id: staffId,
+                p_principal: principal,
+                p_monthly_deduction: monthly,
+                p_effective_month: effectiveMonth,
+                p_disbursed_date: disbursedDate,
+                p_disbursement_account: wallet,
+                p_notes: notes,
+                p_request_id: advanceSaveRequestId
             })
-            : await fetch(`${c.url}/rest/v1/staff_salary_advances`, {
-                method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }), body: JSON.stringify(recordPayload)
-            });
-        if(!response.ok) {
-            const reason = await response.text();
-            if(voucherWritten) await rollbackAdvanceVoucher(c, voucher, voucherCreated ? null : oldVoucherRows);
-            throw new Error(`Could not save advance record: ${reason}`);
-        }
-        const savedRows = await response.json();
-        if(!Array.isArray(savedRows) || !savedRows.length) {
-            if(voucherWritten) await rollbackAdvanceVoucher(c, voucher, voucherCreated ? null : oldVoucherRows);
-            throw new Error('Advance record save was not confirmed.');
-        }
+        });
+        if(!response.ok) throw new Error('Could not save staff advance: ' + await response.text());
+        const result = await response.json();
+        if(!result || !Number.isSafeInteger(Number(result.advance_id)) || Number(result.advance_id) < 1 ||
+           typeof result.voucher_id !== 'string' || !result.voucher_id)
+            throw new Error('Database did not confirm the advance and its Accounts voucher.');
+        const voucher = result.voucher_id;
+        advanceSaveRequestId = null;
+        advanceSaveRequestKey = '';
         closeModal('staffAdvanceModal');
         editingAdvanceId = null;
         toast(editing ? `Advance updated. PKR ${fmt(principal)} paid to ${member.name}; account voucher ${voucher}.` : `PKR ${fmt(principal)} advance recorded for ${member.name}; account voucher ${voucher}.`);
