@@ -1068,6 +1068,15 @@ function scheduledAdvance(staffId, month) {
 function advanceListRows() {
     return staffAdvances.slice().sort((a, b) => b.effective_month.localeCompare(a.effective_month) || Number(b.id) - Number(a.id));
 }
+function groupStaffAdvanceRows(rows) {
+    const groups = new Map();
+    rows.forEach(advance => {
+        const key = String(advance.staff_id || `advance:${advance.id}`);
+        if(!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(advance);
+    });
+    return [...groups.entries()].map(([staffId, advances]) => ({ staffId, advances }));
+}
 async function repairUnpaidLeaveBonuses(rows) {
     const errors = [];
     for(const payrollRow of rows.filter(row =>
@@ -2451,20 +2460,50 @@ function renderStaff() {
 }
 
 function renderStaffAdvances() {
-    const rows = advanceListRows();
-    $('staffAdvanceRows').innerHTML = rows.length ? rows.map(advance => {
-        const recovered = advanceRecovered(advance), remaining = advanceOutstanding(advance);
-        const settled = remaining <= 0;
-        const linkedPayroll = payroll.some(row => Number(row.advanceId) === Number(advance.id));
-        const actions = can('staff', 'e')
-            ? `<div class="mt-3 flex justify-end gap-2 border-t border-amber-100 pt-2"><button type="button" onclick="openStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 border hover:bg-indigo-50">Edit</button><button type="button" onclick="deleteStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50" ${linkedPayroll ? 'disabled title="Payroll recovery is already posted; retain this audit record."' : ''}>Delete</button></div>`
-            : '';
+    const groups = groupStaffAdvanceRows(advanceListRows());
+    const currentMonth = curMonth();
+    $('staffAdvanceRows').innerHTML = groups.length ? groups.map(group => {
+        const advances = group.advances.slice().sort((a, b) =>
+            a.effective_month.localeCompare(b.effective_month) || Number(a.id) - Number(b.id));
+        const totals = advances.reduce((sum, advance) => {
+            sum.principal += Number(advance.principal) || 0;
+            sum.recovered += advanceRecovered(advance);
+            sum.remaining += advanceOutstanding(advance);
+            return sum;
+        }, { principal: 0, recovered: 0, remaining: 0 });
+        const nextAdvance = advances.find(advance =>
+            advance.effective_month <= currentMonth && advanceOutstanding(advance) > 0
+        ) || advances.find(advance => advanceOutstanding(advance) > 0);
+        const nextDeduction = nextAdvance
+            ? Math.min(Number(nextAdvance.monthly_deduction) || 0, advanceOutstanding(nextAdvance))
+            : 0;
+        const settled = totals.remaining <= 0;
+        const detailRows = advances.map(advance => {
+            const recovered = advanceRecovered(advance), remaining = advanceOutstanding(advance);
+            const linkedPayroll = payroll.some(row => Number(row.advanceId) === Number(advance.id));
+            const actions = can('staff', 'e')
+                ? `<div class="flex justify-end gap-1"><button type="button" onclick="openStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-indigo-700 border hover:bg-indigo-50">Edit</button><button type="button" onclick="deleteStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50" ${linkedPayroll ? 'disabled title="Payroll recovery is already posted; retain this audit record."' : ''}>Delete</button></div>`
+                : '';
+            return `<tr class="border-t border-slate-100 align-top">
+                <td class="p-2"><b>${esc(monthLabel(advance.effective_month))}</b><div class="text-[10px] text-slate-500">${esc(fmtDate(advance.disbursed_date))}${advance.voucher_id ? ` · ${esc(advance.voucher_id)}` : ''}</div>${advance.notes ? `<div class="text-[10px] text-slate-500">${esc(advance.notes)}</div>` : ''}</td>
+                <td class="p-2 text-right whitespace-nowrap">PKR ${fmt(advance.principal)}</td>
+                <td class="p-2 text-right whitespace-nowrap text-emerald-700">PKR ${fmt(recovered)}</td>
+                <td class="p-2 text-right whitespace-nowrap">PKR ${fmt(advance.monthly_deduction)}</td>
+                <td class="p-2 text-right whitespace-nowrap font-semibold ${remaining > 0 ? 'text-amber-800' : 'text-emerald-700'}">PKR ${fmt(remaining)}</td>
+                <td class="p-2">${actions}</td>
+            </tr>`;
+        }).join('');
         return `<article class="rounded-xl border ${settled ? 'border-slate-200 bg-slate-50' : 'border-amber-200 bg-amber-50/50'} p-3">
-            <div class="flex items-start justify-between gap-2"><div class="min-w-0"><b class="block truncate text-sm">${esc(advance.staff_name)}</b><span class="text-[11px] text-slate-500">${esc(advance.staff_id)} · Starts ${esc(monthLabel(advance.effective_month))}</span></div>
+            <div class="flex items-start justify-between gap-2"><div class="min-w-0"><b class="block truncate text-sm">${esc(advances[0].staff_name)}</b><span class="text-[11px] text-slate-500">${esc(group.staffId)} · ${advances.length} advance${advances.length === 1 ? '' : 's'}</span></div>
             <span class="rounded-md px-2 py-1 text-[10px] font-semibold ${settled ? 'bg-slate-200 text-slate-600' : 'bg-amber-100 text-amber-800'}">${settled ? 'Paid off' : 'Recovering'}</span></div>
-            <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]"><div><span class="block text-slate-500">Paid to staff</span><b>PKR ${fmt(advance.principal)}</b></div><div><span class="block text-slate-500">Recovered</span><b class="text-emerald-700">PKR ${fmt(recovered)}</b></div><div><span class="block text-slate-500">Monthly</span><b>PKR ${fmt(advance.monthly_deduction)}</b></div><div><span class="block text-slate-500">Balance</span><b class="${settled ? 'text-emerald-700' : 'text-amber-800'}">PKR ${fmt(remaining)}</b></div></div>
-            <p class="mt-2 text-[11px] text-slate-500">${esc(fmtDate(advance.disbursed_date))} · ${esc(WALLETS[advance.disbursement_account]?.label || 'Account not set')}${advance.voucher_id ? ` · Voucher ${esc(advance.voucher_id)}` : ' · Accounting voucher not linked'}</p>
-            ${advance.notes ? `<p class="mt-1 text-[11px] text-slate-500">${esc(advance.notes)}</p>` : ''}${actions}
+            <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div><span class="block text-slate-500">Total paid to staff</span><b>PKR ${fmt(totals.principal)}</b></div>
+                <div><span class="block text-slate-500">Total recovered</span><b class="text-emerald-700">PKR ${fmt(totals.recovered)}</b></div>
+                <div><span class="block text-slate-500">Next monthly deduction</span><b>PKR ${fmt(nextDeduction)}</b>${nextAdvance && nextAdvance.effective_month > currentMonth ? `<div class="text-slate-500">Starts ${esc(monthLabel(nextAdvance.effective_month))}</div>` : ''}</div>
+                <div><span class="block text-slate-500">Total balance</span><b class="${settled ? 'text-emerald-700' : 'text-amber-800'}">PKR ${fmt(totals.remaining)}</b></div>
+            </div>
+            <div class="mt-3 overflow-x-auto"><table class="w-full min-w-[620px] text-[11px] text-left"><thead class="text-slate-500"><tr><th class="p-2">Advance / start</th><th class="p-2 text-right">Paid</th><th class="p-2 text-right">Recovered</th><th class="p-2 text-right">Monthly</th><th class="p-2 text-right">Balance</th><th class="p-2 text-right">Manage</th></tr></thead><tbody>${detailRows}</tbody></table></div>
+            <p class="mt-2 text-[10px] text-slate-500">Advances are recovered in order; the next one starts after the older balance is paid off.</p>
         </article>`;
     }).join('') : `<p class="col-span-full rounded-xl border border-dashed p-5 text-center text-sm text-slate-500">${advanceOk ? 'No staff advances recorded.' : 'Run the one-time advance setup SQL to enable this feature.'}</p>`;
 }
