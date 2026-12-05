@@ -965,8 +965,8 @@ async function saveSecurityOpening(staffId) {
         toast(error.message || 'Could not save opening security.', false);
     } finally { hideLoading(); }
 }
-function showLoading(t) { $('loadingText').innerText = t || 'Loading...'; $('loadingOverlay').classList.remove('hidden'); }
-function hideLoading() { $('loadingOverlay').classList.add('hidden'); }
+function showLoading(t) { sbShowLoadingIndicator(t); }
+function hideLoading() { sbHideLoadingIndicator(); }
 function toast(msg, ok) { UI.toast(msg, ok !== false); }
 function confirmBox(message, okLabel, onOk) { UI.confirm(message, { ok: okLabel || undefined }).then(v => { if (v) onOk(); }); }
 function closeModal(id) { $(id).classList.add('hidden'); }
@@ -1896,9 +1896,9 @@ async function previewAttendanceReport() {
         const mappingRows = parsed.reportStaff;
         const mappingHtml = `
             <div class="mb-3 rounded-lg border ${mappingRows.length ? 'border-amber-200 bg-amber-50' : 'border-indigo-200 bg-indigo-50'} p-3">
-                <p class="font-semibold ${parsed.reportStaff.some(person => !person.mappedStaffId || person.matchProblem) ? 'text-amber-900' : 'text-indigo-900'}">Device ID har staff ke samne dikhaya hai. Names verify karein; zarurat par dropdown manually change karke ID links save karein.</p>
+                <p class="font-semibold ${parsed.reportStaff.some(person => !person.mappedStaffId || person.matchProblem) ? 'text-amber-900' : 'text-indigo-900'}">Device ID har staff ke samne dikhaya hai. Names verify karein; zarurat par dropdown manually change karke ID links save karein. Naya staff pehle directory mein add karein, phir report dobara read karke uska ID link karein.</p>
                 <div class="mt-2 space-y-2">${mappingRows.map(person => `<label class="grid grid-cols-1 sm:grid-cols-[1fr_1fr] gap-2 items-center text-xs">
-                    <span data-attendance-device-label="${esc(person.deviceId)}">${esc(person.name)} · device ID ${esc(person.deviceId)}${person.savedStaffId === person.mappedStaffId ? ' · saved link' : ''}${person.matchProblem ? ` — ${esc(person.matchProblem)}` : ''}</span>
+                    <span data-attendance-device-label="${esc(person.deviceId)}">${esc(person.name)} · device ID ${esc(person.deviceId)}${person.savedStaffId && person.savedStaffId === person.mappedStaffId ? ' · saved link' : !person.mappedStaffId ? ' · no staff match' : ''}${person.matchProblem ? ` — ${esc(person.matchProblem)}` : ''}</span>
                     <select data-attendance-device="${esc(person.deviceId)}" onchange="updateAttendanceReportPreview()" class="border rounded-lg p-2 text-sm bg-white">
                         <option value="">Do not import this person</option>${staff.map(member => `<option value="${esc(member.staffId)}" ${person.mappedStaffId === member.staffId ? 'selected' : ''}>${esc(member.name)} · ${esc(member.staffId)}</option>`).join('')}
                     </select>
@@ -1924,7 +1924,7 @@ function updateAttendanceReportPreview() {
     plan.reportStaff.forEach(person => {
         if(mappings.has(person.deviceId)) person.mappedStaffId = mappings.get(person.deviceId);
         const label = document.querySelector(`[data-attendance-device-label="${person.deviceId}"]`);
-        if(label) label.textContent = `${person.name} · device ID ${person.deviceId}${person.savedStaffId === person.mappedStaffId ? ' · saved link' : ''}${person.matchProblem ? ` — ${person.matchProblem}` : ''}`;
+        if(label) label.textContent = `${person.name} · device ID ${person.deviceId}${person.savedStaffId && person.savedStaffId === person.mappedStaffId ? ' · saved link' : !person.mappedStaffId ? ' · no staff match' : ''}${person.matchProblem ? ` — ${person.matchProblem}` : ''}`;
     });
     const assigned = new Map();
     plan.reportStaff.forEach(person => {
@@ -2556,9 +2556,6 @@ async function saveStaffAdvance() {
     }
     if(!disbursedDate || disbursedDate > todayStr()) { toast('Date given must be today or a previous date.', false); return; }
     if(!['cash', 'bank'].includes(wallet)) { toast('Choose Cash in Hand or Bank.', false); return; }
-    if(staffAdvances.some(item => Number(item.id) !== editingAdvanceId && item.staff_id === staffId && advanceOutstanding(item) > 0)) {
-        toast(`${member.name} already has an unpaid advance. A new advance can be added after the current balance is recovered.`, false); return;
-    }
     const recovered = old ? advanceRecovered(old) : 0;
     if(principal < recovered) { toast(`Advance cannot be less than the PKR ${fmt(recovered)} already recovered.`, false); return; }
     if(old && recovered > 0 && staffId !== old.staff_id) {
@@ -2805,6 +2802,8 @@ function openStaff(key) {
     editingStaffKey = key || null;
     let s = key ? staffByKey[key] : null;
     $('stTitle').innerText = s ? 'Edit staff' : 'Add staff';
+    $('stDeviceIdWrap').classList.toggle('hidden', !!s || !staffDeviceIdSetupOk);
+    $('stDeviceId').value = '';
     $('stId').innerText = s ? s.staffId : 'ID is generated automatically';
     $('stName').value = s ? s.name : ''; $('stDesig').value = s ? s.designation : ''; $('stJoin').value = s ? s.joining : todayStr();
     $('stBase').value = s ? salaryForMonth(s, todayStr().slice(0, 7)) : ''; $('stPhone').value = s ? s.phone : ''; $('stStatus').value = s ? s.status : 'Active';
@@ -2834,8 +2833,17 @@ async function saveStaff() {
             res = await fetch(`${c.url}/rest/v1/staff?${filter}`, { method: 'PATCH', headers: sbHeaders({ ...JSON_H, "Prefer": "return=representation" }), body: JSON.stringify(payload) });
             if(res.ok) { let r = await res.json(); if(!Array.isArray(r) || !r.length) { hideLoading(); toast('Nothing was updated (check permissions / RLS).', false); return; } }
         } else {
-            let deviceId = '';
-            if(staffDeviceIdSetupOk) {
+            let deviceId = $('stDeviceId').value.trim();
+            if(deviceId) {
+                if(!staffDeviceIdSetupOk) throw new Error('Run the staff fingerprint ID setup SQL before saving a device ID.');
+                if(!/^[1-9][0-9]*$/.test(deviceId) || !Number.isSafeInteger(Number(deviceId))) {
+                    throw new Error('Fingerprint device ID must be a positive whole number from the attendance report.');
+                }
+                const existingMapping = attendanceDeviceMappings.find(mapping => String(mapping.device_id) === deviceId);
+                if(existingMapping) {
+                    throw new Error(`Fingerprint ID ${deviceId} is already linked to ${existingMapping.device_name || existingMapping.staff_id}.`);
+                }
+            } else if(staffDeviceIdSetupOk) {
                 const idResponse = await fetch(`${c.url}/rest/v1/rpc/next_staff_attendance_device_id`, {
                     method: 'POST', headers: sbHeaders(JSON_H), body: '{}'
                 });
