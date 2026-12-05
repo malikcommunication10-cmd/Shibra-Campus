@@ -7,7 +7,7 @@
     <script>window.__show=function(){document.documentElement.style.visibility='visible'};document.documentElement.style.visibility='hidden';setTimeout(window.__show,4000);</script>
     <link rel="stylesheet" href="styles.css" onload="__show()" onerror="var s=document.createElement('script');s.src='https://cdn.tailwindcss.com';s.onload=function(){setTimeout(__show,120)};s.onerror=__show;document.head.appendChild(s)">
     <link rel="stylesheet" href="css/theme.css?v=20261030-1">
-    <script src="js/core/config.js?v=20261113-2"></script><script src="js/core/cache.js?v=20261113-2"></script><script src="js/core/auth.js?v=20261029-1"></script>    <script src="js/core/permissions.js?v=20261113-2"></script><script src="js/core/data.js?v=20261113-1"></script><script src="js/core/settings.js?v=20261029-1"></script>
+    <script src="js/core/config.js?v=20261119-2"></script><script src="js/core/cache.js?v=20261113-2"></script><script src="js/core/auth.js?v=20261118-1"></script>    <script src="js/core/permissions.js?v=20261118-1"></script><script src="js/core/data.js?v=20261113-1"></script><script src="js/core/settings.js?v=20261029-1"></script>
     <script src="js/core/db.js?v=20261029-1"></script>
     <script src="js/core/nav.js?v=20261107-9"></script>
     <script src="js/core/ui.js?v=20261029-1"></script>
@@ -342,6 +342,11 @@
                         <select id="stStatus" onchange="$('stLeaveWrap').classList.toggle('hidden', this.value !== 'Left')" class="w-full border rounded-lg p-2.5 text-sm bg-white outline-none"><option value="Active">Active</option><option value="Left">Left</option></select></div>
                     <div id="stLeaveWrap" class="hidden"><label class="block text-xs font-medium text-slate-700 mb-1">Leaving date</label><input id="stLeave" type="date" class="w-full border rounded-lg p-2.5 text-sm outline-none"></div>
                 </div>
+                <div id="stDeviceIdWrap" class="hidden">
+                    <label for="stDeviceId" class="block text-xs font-medium text-slate-700 mb-1">Fingerprint device ID (optional)</label>
+                    <input id="stDeviceId" type="text" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="Enter the exact ID shown in the attendance report" class="w-full border rounded-lg p-2.5 text-sm outline-none">
+                    <p class="text-[11px] text-slate-500 mt-1">Agar report mein is staff ka ID pehle se hai to wahi enter karein. Warna khali chhorein aur system next ID assign karega. ID guess na karein.</p>
+                </div>
                 <div class="stExt"><label class="block text-xs font-medium text-slate-700 mb-1">Notes (optional)</label><input id="stNotes" type="text" class="w-full border rounded-lg p-2.5 text-sm outline-none"></div>
                 <p id="stExtHint" class="hidden text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">Phone, status and notes are available after running the one-time SQL shown at the top of the page.</p>
             </div>
@@ -387,7 +392,7 @@
                 <label class="block text-xs font-medium text-slate-700">Notes (optional)
                     <input id="advanceNotes" type="text" maxlength="300" class="mt-1 w-full border rounded-lg p-2.5 text-sm" placeholder="Reason / approval details">
                 </label>
-                <p class="text-[11px] text-slate-500 bg-amber-50 border border-amber-100 rounded-lg p-3">Only one unpaid advance agreement per staff member is allowed at a time. Final month's deduction is capped to the remaining balance.</p>
+                <p class="text-[11px] text-slate-500 bg-amber-50 border border-amber-100 rounded-lg p-3">Multiple advances can be recorded even if an earlier balance is unpaid. Payroll recovers the oldest outstanding advance first, then moves to the next; each final deduction is capped to that advance's remaining balance.</p>
             </div>
             <div class="p-5 border-t flex justify-end gap-2 sticky bottom-0 bg-white">
                 <button onclick="closeModal('staffAdvanceModal')" class="px-4 py-2 bg-slate-100 rounded-lg text-sm">Cancel</button>
@@ -615,6 +620,6 @@
     <!-- SETTINGS -->
     
 
-<script src="js/pages/staff.js?v=20261110-5"></script>
+<script src="js/pages/staff.js?v=20261205-3"></script>
 </body>
 </html>
