@@ -830,59 +830,7 @@ function monthLabel(m) { if(!m) return '-'; let [y, mo] = m.split('-').map(Numbe
 function monthShort(m) { let [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }); }
 function monthEnd(m) { let [y, mo] = m.split('-').map(Number); return ymd(new Date(y, mo, 0)); }
 function monthStart(m) { return m + '-01'; }
-const securitySourceKey = (staffId, month) => `deduction:${encodeURIComponent(staffId)}:${month}`;
 function securityBalance(staffId) { return Math.max(0, Math.round((securityByStaff[staffId] || 0) * 100) / 100); }
-async function findSecurityEvent(sourceKey) {
-    const c = getSupabaseConfig();
-    const response = await fetch(`${c.url}/rest/v1/staff_security_ledger?select=*&source_key=eq.${encodeURIComponent(sourceKey)}`, { headers: sbHeaders() });
-    if(!response.ok) throw new Error('Could not read staff security ledger: ' + await response.text());
-    const rows = await response.json();
-    return Array.isArray(rows) ? rows[0] || null : null;
-}
-async function saveSecurityDeduction(p, amount, date, notes) {
-    const c = getSupabaseConfig(), key = securitySourceKey(p.staffId, p.month);
-    if(!Number.isFinite(amount) || amount < 0 || Math.round(amount * 100) / 100 !== amount)
-        throw new Error(`${p.name}: security deduction must be a non-negative amount with at most two decimal places.`);
-    const old = await findSecurityEvent(key);
-    if(amount <= 0 && !old) return async () => {};
-    if(amount <= 0) {
-        const response = await fetch(`${c.url}/rest/v1/staff_security_ledger?id=eq.${encodeURIComponent(old.id)}`, {
-            method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-        });
-        if(!response.ok) throw new Error('Could not remove old security deduction: ' + await response.text());
-        return async () => {
-            const rollback = await fetch(`${c.url}/rest/v1/staff_security_ledger`, {
-                method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-                body: JSON.stringify(old)
-            });
-            if(!rollback.ok) throw new Error('Could not restore prior security deduction: ' + await rollback.text());
-        };
-    }
-    const payload = {
-        staff_id: p.staffId, staff_name: p.name, entry_type: 'deduction', amount,
-        transaction_date: date, salary_month: p.month, payroll_id: p.id,
-        source_key: key, notes: notes || null
-    };
-    const response = old
-        ? await fetch(`${c.url}/rest/v1/staff_security_ledger?id=eq.${encodeURIComponent(old.id)}`, {
-            method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }), body: JSON.stringify(payload)
-        })
-        : await fetch(`${c.url}/rest/v1/staff_security_ledger`, {
-            method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }), body: JSON.stringify(payload)
-        });
-    if(!response.ok) throw new Error('Could not save security deduction liability: ' + await response.text());
-    const inserted = old ? null : (await response.json())[0];
-    return async () => {
-        const rollback = old
-            ? await fetch(`${c.url}/rest/v1/staff_security_ledger?id=eq.${encodeURIComponent(old.id)}`, {
-                method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }), body: JSON.stringify(old)
-            })
-            : await fetch(`${c.url}/rest/v1/staff_security_ledger?id=eq.${encodeURIComponent(inserted.id)}`, {
-                method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-            });
-        if(!rollback.ok) throw new Error('Could not roll back security ledger change: ' + await rollback.text());
-    };
-}
 function rebuildSecurityBalances() {
     securityByStaff = {};
     securityLedger.forEach(entry => {
@@ -3322,31 +3270,32 @@ async function saveAdjust() {
         v.lateDeductionDays !== (p.lateDeductionDays === null ? defaultLateDeductionDays : p.lateDeductionDays)) && !notes) {
         toast('Waived days ya salary/security adjustment ke liye reason likhein.', false); return;
     }
-    const waivedLeaveDays = Math.max(0, p.absenceCount - p.excusedLeaves - v.leaves);
-    const waivedLateDays = payrollWaivedLateDays({ ...p, lateDeductionDays: v.lateDeductionDays });
-    const waiverNote = [
-        waivedLeaveDays ? `Admin waived ${waivedLeaveDays} off/leave deduction day(s).` : '',
-        waivedLateDays ? `Admin waived ${waivedLateDays} late deduction day(s).` : ''
-    ].filter(Boolean).join(' ');
-    const payrollNotes = [notes || null, waiverNote || null].filter(Boolean).join(' ') || null;
     showLoading('Saving...');
-    let rollbackSecurity = null;
     try {
         let c = getSupabaseConfig();
-        rollbackSecurity = await saveSecurityDeduction(p, v.security, monthEnd(p.month), notes || p.notes);
-        let res = await fetch(`${c.url}/rest/v1/payroll?id=eq.${encodeURIComponent(p.id)}`, { method: 'PATCH', headers: sbHeaders({ ...JSON_H, "Prefer": "return=minimal" }),
-            body: JSON.stringify({ base_salary: v.base, leaves: v.leaves, absence_count: p.absenceCount, excused_leaves: p.excusedLeaves, leave_deduction: r.ded, working_days: PAYROLL_DIVISOR, salary_days: v.salaryDays, security_deduction: v.security, late_count: p.lateCount, excused_lates: p.excusedLates, late_deduction_days: v.lateDeductionDays, late_deduction: r.lateDed, attendance_days: p.attendanceDays, bonus: r.bonus, fine: v.fine, advance: v.adv, ...(advanceOk ? { advance_id: p.advanceId } : {}), net_salary: r.net, status: p.paidAmount > 0 && p.paidAmount >= r.net ? 'Paid' : 'Unpaid', notes: payrollNotes }) });
-        if(!res.ok) {
-            await rollbackSecurity();
-            rollbackSecurity = null;
-            hideLoading(); toast('Could not save: ' + await res.text(), false); return;
-        }
+        const response = await fetch(`${c.url}/rest/v1/rpc/app_adjust_staff_payroll`, {
+            method: 'POST',
+            headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
+            body: JSON.stringify({
+                p_payroll_id: Number(p.id),
+                p_base_salary: v.base,
+                p_leaves: v.leaves,
+                p_salary_days: v.salaryDays,
+                p_security_deduction: v.security,
+                p_late_deduction_days: v.lateDeductionDays,
+                p_bonus: r.bonus,
+                p_fine: v.fine,
+                p_advance: v.adv,
+                p_advance_id: advanceOk ? p.advanceId : null,
+                p_notes: notes || null
+            })
+        });
+        if(!response.ok) throw new Error('Could not save salary: ' + await response.text());
+        const result = await response.json();
+        if(!result || result.updated !== true || Number(result.payroll_id) !== Number(p.id))
+            throw new Error('Database did not confirm the salary adjustment. Refresh and verify the salary sheet.');
         closeModal('adjModal'); toast('Salary updated.'); await initStaff(); showTab('payroll');
     } catch (e) {
-        if(rollbackSecurity) {
-            try { await rollbackSecurity(); }
-            catch(rollbackError) { console.error(rollbackError); }
-        }
         hideLoading(); toast(e.message || 'Could not save salary and security payable.', false);
     }
 }
