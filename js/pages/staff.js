@@ -402,7 +402,7 @@ create policy staff_salary_advances_update on public.staff_salary_advances
   for update to authenticated using (public.app_has_page_permission('staff', 'e'))
   with check (public.app_has_page_permission('staff', 'e'));
 create policy staff_salary_advances_delete on public.staff_salary_advances
-  for delete to authenticated using (public.app_has_page_permission('staff', 'd') or public.app_has_page_permission('staff', 'e'));
+  for delete to authenticated using (public.app_has_page_permission('staff', 'd'));
 
 drop policy if exists staff_salary_advance_accounts_select on public.accounts;
 drop policy if exists staff_salary_advance_accounts_insert on public.accounts;
@@ -2481,9 +2481,7 @@ function renderStaffAdvances() {
         const detailRows = advances.map(advance => {
             const recovered = advanceRecovered(advance), remaining = advanceOutstanding(advance);
             const linkedPayroll = payroll.some(row => Number(row.advanceId) === Number(advance.id));
-            const actions = can('staff', 'e')
-                ? `<div class="flex justify-end gap-1"><button type="button" onclick="openStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-indigo-700 border hover:bg-indigo-50">Edit</button><button type="button" onclick="deleteStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50" ${linkedPayroll ? 'disabled title="Payroll recovery is already posted; retain this audit record."' : ''}>Delete</button></div>`
-                : '';
+            const actions = `<div class="flex justify-end gap-1">${can('staff', 'e') ? `<button type="button" onclick="openStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-indigo-700 border hover:bg-indigo-50">Edit</button>` : ''}${can('staff', 'd') ? `<button type="button" onclick="deleteStaffAdvance(${js(advance.id)})" class="rounded-lg bg-white px-2 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50" ${linkedPayroll ? 'disabled title="Payroll recovery is already posted; retain this audit record."' : ''}>Delete</button>` : ''}</div>`;
             return `<tr class="border-t border-slate-100 align-top">
                 <td class="p-2"><b>${esc(monthLabel(advance.effective_month))}</b><div class="text-[10px] text-slate-500">${esc(fmtDate(advance.disbursed_date))}${advance.voucher_id ? ` · ${esc(advance.voucher_id)}` : ''}</div>${advance.notes ? `<div class="text-[10px] text-slate-500">${esc(advance.notes)}</div>` : ''}</td>
                 <td class="p-2 text-right whitespace-nowrap">PKR ${fmt(advance.principal)}</td>
@@ -2613,7 +2611,7 @@ async function saveStaffAdvance() {
 }
 
 function deleteStaffAdvance(id) {
-    if(!advanceOk || !can('staff', 'e')) { toast('Staff edit permission and advance setup are required.', false); return; }
+    if(!advanceOk || !can('staff', 'd')) { toast('Staff delete permission and advance setup are required.', false); return; }
     const advance = staffAdvances.find(item => Number(item.id) === Number(id));
     if(!advance) { toast('Advance record was not found. Refresh and try again.', false); return; }
     if(payroll.some(row => Number(row.advanceId) === Number(advance.id))) {
@@ -2827,7 +2825,9 @@ async function saveStaff() {
                     throw new Error('Fingerprint device ID must be a positive whole number from the attendance report.');
                 }
                 const existingMapping = attendanceDeviceMappings.find(mapping => String(mapping.device_id) === deviceId);
-                if(existingMapping) {
+                const mappedStaffStillExists = existingMapping &&
+                    staff.some(member => String(member.staffId) === String(existingMapping.staff_id));
+                if(mappedStaffStillExists) {
                     throw new Error(`Fingerprint ID ${deviceId} is already linked to ${existingMapping.device_name || existingMapping.staff_id}.`);
                 }
             } else if(staffDeviceIdSetupOk) {
@@ -3202,73 +3202,29 @@ async function confirmGeneratePayroll() {
     }
 
     closeModal('genPayrollModal');
-    showLoading('Saving attendance & generating payroll...');
+    showLoading('Generating payroll and saving attendance...');
     try {
-        const c = getSupabaseConfig(), toInsert = [];
-        drafts.forEach(draft => {
-            const note = draft.note ? `Monthly attendance backfill: ${draft.note}` : 'Monthly attendance backfilled during payroll generation.';
-            draft.expectedDates.forEach(date => {
-                if(!draft.byDate.has(date)) {
-                    toInsert.push({ staff_id: draft.staff.staffId, staff_name: draft.staff.name, attendance_date: date,
-                        status: 'present', note, absence_exempt: false, late_exempt: false });
-                }
-            });
+        const c = getSupabaseConfig();
+        const overrides = drafts.map(draft => ({
+            staff_id: draft.staff.staffId,
+            salary_days: draft.salaryDays,
+            leaves: draft.leaves,
+            late_deduction_days: draft.lateDeductionDays,
+            security_deduction: draft.security,
+            note: draft.note || null
+        }));
+        const response = await fetch(`${c.url}/rest/v1/rpc/app_process_monthly_payroll`, {
+            method: 'POST',
+            headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
+            body: JSON.stringify({ p_month: month, p_overrides: overrides, p_preview: false })
         });
-        for(let i = 0; i < toInsert.length; i += 250) {
-            const url = `${c.url}/rest/v1/staff_attendance?on_conflict=staff_id,attendance_date`;
-            const response = await fetch(url, { method: 'POST',
-                headers: sbHeaders({ ...JSON_H, Prefer: 'resolution=ignore-duplicates,return=minimal' }),
-                body: JSON.stringify(toInsert.slice(i, i + 250)) });
-            if(!response.ok) throw new Error(`Could not save missing attendance dates: ${await response.text()}`);
+        if(!response.ok) throw new Error('Could not generate payroll: ' + await response.text());
+        const result = await response.json();
+        if(!result || result.preview !== false || Number(result.created) !== drafts.length ||
+            !Array.isArray(result.rows) || result.rows.length !== drafts.length) {
+            throw new Error('Payroll generation was not confirmed for every staff member. Refresh the page and verify the salary sheet before trying again.');
         }
-
-        const payrollRows = drafts.map(draft => {
-            const s = draft.staff;
-            const bonus = qualifiesForNoLeaveBonus(draft.absenceCount, draft.excusedLeaves, draft.leaves) && draft.salaryDays > 0
-                ? Math.round(s.base / PAYROLL_DIVISOR)
-                : 0;
-            const calc = calcPay(s.base, draft.leaves, bonus, 0, draft.advance.amount, draft.lateCount, draft.salaryDays, draft.security, draft.lateDeductionDays);
-            const autoNote = draft.missingDays ? `${draft.missingDays} unmarked workday(s) were marked Present.` : '';
-            const waivedLeaveDays = Math.max(0, draft.defaultLeaves - draft.leaves);
-            const waivedLateDays = Math.max(0, draft.defaultLateDeductionDays - draft.lateDeductionDays);
-            const waiverNote = [
-                waivedLeaveDays ? `Admin waived ${waivedLeaveDays} off/leave deduction day(s).` : '',
-                waivedLateDays ? `Admin waived ${waivedLateDays} late deduction day(s).` : ''
-            ].filter(Boolean).join(' ');
-            const note = [draft.note ? `Manual payroll adjustment: ${draft.note}` : '', autoNote].filter(Boolean).join(' ');
-            return { staff_id: s.staffId, staff_name: s.name, designation: s.designation, month, base_salary: s.base,
-                leaves: draft.leaves, absence_count: draft.absenceCount, excused_leaves: draft.excusedLeaves,
-                leave_deduction: calc.ded, working_days: PAYROLL_DIVISOR, salary_days: draft.salaryDays,
-                security_deduction: draft.security,
-                late_count: draft.lateCount, excused_lates: draft.excusedLates, late_deduction_days: draft.lateDeductionDays, late_deduction: calc.lateDed,
-                attendance_days: draft.markedDays + draft.missingDays, bonus, fine: 0, advance: draft.advance.amount,
-                ...(advanceOk ? { advance_id: draft.advance.id } : {}),
-                net_salary: calc.net, status: 'Unpaid', notes: [note, waiverNote].filter(Boolean).join(' ') || null };
-        });
-        const response = await fetch(`${c.url}/rest/v1/payroll?on_conflict=staff_id,month`, {
-            method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'resolution=ignore-duplicates,return=representation' }),
-            body: JSON.stringify(payrollRows)
-        });
-        if(!response.ok) throw new Error('Attendance was saved, but payroll generation failed: ' + await response.text());
-        const createdPayroll = await response.json();
-        const createdByStaff = new Map((Array.isArray(createdPayroll) ? createdPayroll : []).map(row => [row.staff_id, row]));
-        const rollbackSecurity = [];
-        try {
-            for(const draft of drafts.filter(item => item.security > 0)) {
-                const saved = createdByStaff.get(draft.staff.staffId);
-                if(!saved) throw new Error(`Payroll row for ${draft.staff.name} was not returned; refresh and review before retrying security posting.`);
-                rollbackSecurity.push(await saveSecurityDeduction(
-                    { id: saved.id, staffId: saved.staff_id, name: saved.staff_name, month: saved.month },
-                    draft.security, monthEnd(month), draft.note
-                ));
-            }
-        } catch(error) {
-            for(const rollback of rollbackSecurity.reverse()) {
-                try { await rollback(); } catch(rollbackError) { console.error(rollbackError); }
-            }
-            throw new Error(`Payroll was created, but a security payable could not be posted: ${error.message} Refresh the page and resolve this before paying.`);
-        }
-        toast(`Salary sheet created for ${payrollRows.length} staff; ${toInsert.length} missing workday(s) marked Present.`);
+        toast(`Salary sheet created for ${result.created} staff; ${Number(result.attendance_backfilled) || 0} missing workday(s) marked Present.`);
         await initStaff();
         showTab('payroll');
     } catch (error) {
