@@ -741,6 +741,13 @@ function isDaybookEntryDeletable(e) {
     if((e.kind === 'bill_raised' || e.kind === 'bill_received') && entries.some(x => x.billRef === e.id)) return false;
     return true;
 }
+function isOriginalPayrollPaymentVoucher(id) {
+    const voucher = String(id || '').toUpperCase();
+    return voucher.startsWith('SAL-') && !voucher.startsWith('SAL-REV-');
+}
+function canDeletePayrollPaymentVoucher() {
+    return !!(ME && ME.role === 'Admin' && can('accounts', 'd'));
+}
 function updateDaybookSelectionControls(eligibleRows) {
     const eligibleIds = new Set(eligibleRows.map(e => e.id));
     dbSelectedEntries = new Set([...dbSelectedEntries].filter(id => eligibleIds.has(id)));
@@ -822,7 +829,11 @@ function renderDaybook() {
             <td class="p-2.5 whitespace-nowrap no-print">
                 <button onclick="printVoucher(${esc(JSON.stringify(e.id))})" title="Print voucher" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button>
                 ${e.isFixedAsset ? '<span class="text-[10px] text-slate-400">Managed in Assets</span>' : e.isSecurityRefund || e.isPayroll ? '<span class="text-[10px] text-slate-400">Managed by Payroll</span>' : canEdit ? `<button onclick="editEntry(${esc(JSON.stringify(e.id))})" title="Edit" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>` : `<button onclick="quickEdit(${esc(JSON.stringify(e.id))})" title="Edit account / date / amount" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>`}
-                ${e.isSecurityRefund || e.isFixedAsset || e.isPayroll ? '' : `<button onclick="deleteEntry(${esc(JSON.stringify(e.id))})" title="Delete" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}
+                ${e.isPayroll
+                    ? (isOriginalPayrollPaymentVoucher(e.id) && canDeletePayrollPaymentVoucher()
+                        ? `<button onclick="deletePayrollPaymentVoucher(${esc(JSON.stringify(e.id))})" title="Admin: delete salary payment and linked entries" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`
+                        : '')
+                    : e.isSecurityRefund || e.isFixedAsset ? '' : `<button onclick="deleteEntry(${esc(JSON.stringify(e.id))})" title="Delete" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}
             </td></tr>`;
     };
     if(!shown.length) {
@@ -1621,7 +1632,7 @@ function editEntry(id) {
     if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(!e.manual) return;
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
-    if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
+    if(e.isSecurityRefund) { toast('This refund is linked to a salary payment. An Admin must delete the original SAL voucher to remove the linked chain.', false); return; }
     editingId = id;
     $('emDate').value = e.date; $('emAmount').value = e.amount; $('emHead').value = (e.kind === 'receipt' || e.kind === 'payment') ? e.head : '';
     $('emTitle2').value = e.title || ''; $('emNotes').value = e.notes || '';
@@ -1635,7 +1646,7 @@ function quickEdit(id) {
     if(id.toUpperCase().startsWith('ADV-')) { toast('Edit this advance from the Staff page so its account voucher stays linked.', false); return; }
     if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
-    if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
+    if(e.isSecurityRefund) { toast('This refund is linked to a salary payment. An Admin must delete the original SAL voucher to remove the linked chain.', false); return; }
     $('qeVid').value = id; $('qeDate').value = e.date; $('qeAmount').value = e.amount; $('qeNotes').value = e.notes || '';
     $('qeInfo').innerText = e.isFee ? `Fee payment: ${e.fee.student || ''} - ${titleCase(e.fee.type || '')} ${e.fee.period || ''}` : `${e.headLabel || e.head || ''}${e.title ? ' - ' + e.title : ''}`;
     $('qeAcctLabel').innerText = (parseFloat(e.raw.amount_in) || 0) > 0 ? 'Received in (account)' : 'Paid from (account)';
@@ -1648,7 +1659,7 @@ async function saveQuickEdit() {
     const id = $('qeVid').value, e = entryById[id]; if(!e) return;
     if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
-    if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
+    if(e.isSecurityRefund) { toast('This refund is linked to a salary payment. An Admin must delete the original SAL voucher to remove the linked chain.', false); return; }
     const date = $('qeDate').value, amt = parseFloat($('qeAmount').value) || 0, w = $('qeWallet').value, notes = $('qeNotes').value.trim();
     if(!date) { toast('Please enter a date.', false); return; }
     if(amt <= 0) { toast('Amount must be greater than 0.', false); return; }
@@ -1744,7 +1755,7 @@ async function saveEntry() {
     let id = editingId || genVoucherNo(kind);
     let oldEntry = editingId ? entryById[editingId] : null;
     if(oldEntry && oldEntry.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
-    if(oldEntry && oldEntry.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
+    if(oldEntry && oldEntry.isSecurityRefund) { toast('This refund is linked to a salary payment. An Admin must delete the original SAL voucher to remove the linked chain.', false); return; }
     if(oldEntry && oldEntry.legacy) id = genVoucherNo(kind);   // old-format entry gets converted to the new format
 
     let payload;
@@ -1835,7 +1846,14 @@ function deleteSelectedDaybookEntries() {
 
 function deleteEntry(id) {
     let e = entryById[id]; if(!e) return;
-    if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; use Undo last to reverse a payment.', false); return; }
+    if(e.isPayroll) {
+        if(isOriginalPayrollPaymentVoucher(id) && canDeletePayrollPaymentVoucher()) {
+            deletePayrollPaymentVoucher(id);
+            return;
+        }
+        toast('Only an Admin can delete an original salary payment. Reversal vouchers cannot be deleted separately.', false);
+        return;
+    }
     if(id.toUpperCase().startsWith('ADV-')) {
         if(!staffAdvanceReady) { toast('Cannot verify advance recoveries. Run the staff advance SQL and refresh before deleting this voucher.', false); return; }
         const advance = staffAdvancesByVoucher.get(id.toUpperCase());
@@ -1844,7 +1862,7 @@ function deleteEntry(id) {
         }
     }
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
-    if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
+    if(e.isSecurityRefund) { toast('This refund is linked to a salary payment. An Admin must delete the original SAL voucher to remove the linked chain.', false); return; }
  if(e.kind === 'bill_raised' || e.kind === 'bill_received') { const n = entries.filter(x => x.billRef === e.id).length; if(n) { toast(`This bill has ${n} receipt/payment entr${n > 1 ? 'ies' : 'y'}. Delete those first.`, false); return; } }
     let msg = id.toUpperCase().startsWith('ADV-')
         ? `Staff advance voucher ${e.id} (PKR ${fmt(e.amount)}) and its linked advance record will be permanently deleted together.`
@@ -1880,6 +1898,42 @@ function deleteEntry(id) {
             await initAccounts();
         } catch (err) { hideLoading(); toast('Could not delete: ' + (err.message || 'connection error'), false); }
     });
+}
+function deletePayrollPaymentVoucher(id) {
+    if(!isOriginalPayrollPaymentVoucher(id)) {
+        toast('Only an original SAL salary-payment voucher can be deleted here.', false);
+        return;
+    }
+    if(!canDeletePayrollPaymentVoucher()) {
+        toast('Only an Admin with Accounts Delete permission can delete salary payments.', false);
+        return;
+    }
+    const entry = entryById[id];
+    if(!entry) return;
+    confirmBox(
+        `Permanently delete original salary payment ${id} (PKR ${fmt(entry.amount)}) and its linked refund/reversal entries?\n\nPayroll paid amount and status will be recalculated automatically. This cannot be undone.`,
+        'Delete salary payment',
+        async () => {
+            showLoading('Deleting salary payment and linked entries...');
+            try {
+                const c = getSupabaseConfig();
+                const response = await fetch(`${c.url}/rest/v1/rpc/app_admin_delete_payroll_payment`, {
+                    method: 'POST',
+                    headers: sbHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ p_voucher_id: id })
+                });
+                if(!response.ok) throw new Error(await response.text());
+                const result = await response.json();
+                if(!result || result.deleted !== true || String(result.voucher_id || '').toUpperCase() !== id.toUpperCase())
+                    throw new Error('Database did not confirm deletion of the salary payment.');
+                toast(`Salary payment deleted. Payroll is now ${result.status || 'recalculated'}; paid amount PKR ${fmt(result.paid_amount)}.`);
+                await initAccounts();
+            } catch(err) {
+                hideLoading();
+                toast('Could not delete salary payment: ' + (err.message || 'connection error'), false);
+            }
+        }
+    );
 }
 
 // ====================================================================================
