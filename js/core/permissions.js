@@ -78,11 +78,11 @@ function denyDay(date, changing) {
 const PAGE_GUARDS = {
     students: { addStudentClick: 'a', saveStudent: () => (document.getElementById('editOriginalAdm') && document.getElementById('editOriginalAdm').value ? 'e' : 'a'), editStudentByAdm: 'e', editStudent: 'e', deleteStudent: 'd' },
     increments: { saveOrUpdateIncrement: 'e', saveByIdx: 'e', saveAllIncrementsBatch: 'e', applyBulkToCheckedRows: 'e', bulkDeleteSelected: 'd' },
-    fees: { generateVouchers: 'a', generateAnnualFund: 'a', openAddItem: 'a', saveAddItem: 'a', openBulkPayModal: 'a', submitBulkFifoPayment: 'a', openPayModal: 'a', submitPayment: 'a', deleteSelectedVouchers: 'd', openSync: 'e', applySync: 'e', openDiscount: 'e', saveDiscount: 'e', openImport: 'a', confirmImport: 'a', downloadVouchersCsv: '@export', downloadArrearsReconciliation: '@export' },
+    fees: { generateVouchers: 'a', generateAnnualFund: 'a', openAddItem: 'a', saveAddItem: 'a', openEditFeeItem: 'e', saveFeeItem: 'e', deleteFeeItem: 'd', openBulkPayModal: 'a', submitBulkFifoPayment: 'a', openPayModal: 'a', submitPayment: 'a', deleteSelectedVouchers: 'd', openSync: 'e', applySync: 'e', openDiscount: 'e', saveDiscount: 'e', openImport: 'a', confirmImport: 'a', downloadVouchersCsv: '@export', downloadArrearsReconciliation: '@export' },
     followups: { saveCall: 'a', openCallModal: 'a', deleteLog: 'd', exportHistoryCsv: '@export', openAssignmentModal: '@assign', saveFamilyAssignments: '@assign' },
     books: { openTx: 'a', saveTx: 'a', deleteTx: 'd', openStudentSale: 'a', saveStudentSale: 'a', openImport: 'a', saveImp: 'a', openNewItem: 'a', saveNewItem: 'a', deleteMasterItem: 'd', openSettle: 'a', saveSettle: 'a', openPromise: 'a', savePromise: 'a', exportCsv: '@export', exportInventoryCsv: '@export', exportTxCsv: '@export' },
     accounts: { openEntry: 'a', startSettle: 'a', saveAgainstBills: 'a', saveEntry: () => (typeof editingId !== 'undefined' && editingId ? 'e' : 'a'), editEntry: 'e', quickEdit: 'e', saveQuickEdit: 'e', deleteEntry: 'd', exportCsv: '@export', exportDaybookCsv: '@export', exportFeeCsv: '@export' },
-    staff: { openStaff: 'a', saveStaff: 'a', deleteStaff: 'd', generatePayroll: 'a', openAdjust: 'e', saveAdjust: 'e', openRules: 'e', saveRules: 'e', openPay: 'a', paySalary: 'a', confirmPay: 'a', undoPay: 'd', removePayrollRow: 'd', exportCsv: '@export', exportStaffCsv: '@export', exportPayrollCsv: '@export', exportHistoryCsv: '@export' },
+    staff: { openStaff: 'a', saveStaff: 'a', deleteStaff: 'd', generatePayroll: 'a', openAdjust: 'e', saveAdjust: 'e', openRules: 'e', saveRules: 'e', openPay: 'e', paySalary: 'e', confirmPay: 'e', undoPay: 'e', removePayrollRow: 'd', exportCsv: '@export', exportStaffCsv: '@export', exportPayrollCsv: '@export', exportHistoryCsv: '@export' },
     settings: { addItem: 'a', addDefaults: 'a', addOther: 'a', deleteItem: 'd', deleteOther: 'd', openRename: 'e', saveRename: 'e', saveRules: 'e', saveLowStock: 'e', saveSchoolYear: 'e', upsertSingle: 'e', downloadBackup: '@export' },
     users: {
         openUser: () => (document.getElementById('uEditing') && document.getElementById('uEditing').value ? 'e' : 'a'),
@@ -131,7 +131,10 @@ function sbApplyMe() {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
 }
 if (!window.SB_NO_GUARD) {
-    if (!sbSession()) location.replace('login.html');
+    if (!SB_CONFIG_READY) {
+        sbClearAuth();
+        location.replace('login.html');
+    } else if (!sbSession()) location.replace('login.html');
     else {
         sbStartIdleMonitor();
         ME = sbLoadMeCache();
