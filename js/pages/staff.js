@@ -3348,108 +3348,43 @@ function updatePaymentPreview() {
     }, 0);
     $('payAmount').innerText = 'PKR ' + fmt(salaryTotal + refunds);
 }
-async function postSecurityRefund(p, amount, date, wallet, notes) {
-    if(amount <= 0) return null;
+async function paySalary(p, amount, date, wallet, notes, refund) {
     const c = getSupabaseConfig();
     const voucher = 'PV-' + Math.floor(100000 + Math.random() * 900000);
-    const key = `refund:${p.id}:${voucher}`;
-    const voucherResponse = await fetch(`${c.url}/rest/v1/accounts`, {
-        method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-        body: JSON.stringify([{
-            voucher_id: voucher, from_account: wallet, to_account: 'Staff Security Payable',
-            description: `Staff security refund: ${p.name} (${monthLabel(p.month)})`,
-            amount_in: 0, amount_out: amount, date, remarks: notes || null
-        }])
-    });
-    if(!voucherResponse.ok) throw new Error('Security refund Accounts voucher: ' + await voucherResponse.text());
-    const ledgerResponse = await fetch(`${c.url}/rest/v1/staff_security_ledger`, {
-        method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-        body: JSON.stringify({
-            staff_id: p.staffId, staff_name: p.name, entry_type: 'refund', amount,
-            transaction_date: date, salary_month: p.month, payroll_id: p.id, voucher_id: voucher,
-            source_key: key, notes: notes || null
-        })
-    });
-    if(!ledgerResponse.ok) {
-        const reason = await ledgerResponse.text();
-        const rollback = await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(voucher)}`, {
-            method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-        });
-        if(!rollback.ok) throw new Error(`Could not post refund liability (${reason}); refund voucher ${voucher} could not be rolled back. Reconcile it in Accounts before retrying.`);
-        throw new Error('Could not post refund liability: ' + reason);
-    }
-    return { voucher, sourceKey: key };
-}
-async function paySalary(p, amount, date, wallet, notes, refund) {
-    let c = getSupabaseConfig();
-    let voucher = 'PV-' + Math.floor(100000 + Math.random() * 900000);
-    let acc = { voucher_id: voucher, from_account: wallet, to_account: 'Salaries', description: `Salary: ${p.name} (${monthLabel(p.month)})`, amount_in: 0, amount_out: amount, date, remarks: notes };
-    let r1 = await fetch(`${c.url}/rest/v1/accounts`, { method: 'POST', headers: sbHeaders({ ...JSON_H, "Prefer": "return=minimal" }), body: JSON.stringify(acc) });
-    if(!r1.ok) throw new Error('Accounts: ' + await r1.text());
-    let refundResult = null;
-    let paymentRecorded = false;
-    let payrollUpdated = false;
+    const refundVoucher = refund > 0 ? 'PV-' + Math.floor(100000 + Math.random() * 900000) : null;
+    let response;
     try {
-        if(refund > 0) refundResult = await postSecurityRefund(p, refund, date, wallet, notes);
-        const paymentResponse = await fetch(`${c.url}/rest/v1/staff_payroll_payments`, {
-            method: 'POST', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
+        response = await fetch(`${c.url}/rest/v1/rpc/app_record_staff_salary_payment`, {
+            method: 'POST',
+            headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
             body: JSON.stringify({
-                payroll_id: p.id, amount, payment_date: date, payment_mode: wallet,
-                voucher_no: voucher, refund_voucher_no: refundResult ? refundResult.voucher : null,
-                notes: notes || null
+                p_payroll_id: p.id,
+                p_amount: amount,
+                p_payment_date: date,
+                p_payment_mode: wallet,
+                p_voucher_no: voucher,
+                p_refund_amount: refund,
+                p_refund_voucher_no: refundVoucher,
+                p_notes: notes || null
             })
         });
-        if(!paymentResponse.ok) throw new Error('Salary payment history: ' + await paymentResponse.text());
-        paymentRecorded = true;
-        const newPaidAmount = Math.round((p.paidAmount + amount) * 100) / 100;
-        const payrollResponse = await fetch(`${c.url}/rest/v1/payroll?id=eq.${encodeURIComponent(p.id)}`, {
-            method: 'PATCH',
-            headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
-            body: JSON.stringify({
-                paid_amount: newPaidAmount,
-                status: newPaidAmount >= p.net ? 'Paid' : 'Unpaid',
-                paid_date: date, payment_mode: wallet, voucher_no: voucher
-            })
-        });
-        if(!payrollResponse.ok) throw new Error('Payroll: ' + await payrollResponse.text());
-        payrollUpdated = true;
-        const updatedPayroll = await payrollResponse.json();
-        if(!Array.isArray(updatedPayroll) || !updatedPayroll.length)
-            throw new Error('Payroll payment could not be applied; refresh and check whether another payment was recorded.');
-    } catch(error) {
-        const rollbackErrors = [];
-        if(payrollUpdated) {
-            const payrollRollback = await fetch(`${c.url}/rest/v1/payroll?id=eq.${encodeURIComponent(p.id)}`, {
-                method: 'PATCH', headers: sbHeaders({ ...JSON_H, Prefer: 'return=minimal' }),
-                body: JSON.stringify({
-                    paid_amount: p.paidAmount, status: p.status,
-                    paid_date: p.paidDate || null, payment_mode: p.mode || null, voucher_no: p.voucher || null
-                })
-            });
-            if(!payrollRollback.ok) rollbackErrors.push(`payroll ${p.id}: ${await payrollRollback.text()}`);
+    } catch(requestError) {
+        let rows;
+        try {
+            const verify = await fetch(`${c.url}/rest/v1/staff_payroll_payments?select=id&voucher_no=eq.${encodeURIComponent(voucher)}&payroll_id=eq.${encodeURIComponent(p.id)}&amount=eq.${encodeURIComponent(amount)}`, { headers: sbHeaders() });
+            if(!verify.ok) throw new Error(await verify.text());
+            rows = await verify.json();
+        } catch(verifyError) {
+            throw new Error(`Could not confirm whether the salary payment was recorded. Check Payment History before retrying. ${verifyError.message || ''}`.trim());
         }
-        if(paymentRecorded) {
-            const paymentRollback = await fetch(`${c.url}/rest/v1/staff_payroll_payments?voucher_no=eq.${encodeURIComponent(voucher)}`, {
-                method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-            });
-            if(!paymentRollback.ok) rollbackErrors.push(`salary payment history ${voucher}: ${await paymentRollback.text()}`);
-        }
-        if(refundResult) {
-            const ledgerRollback = await fetch(`${c.url}/rest/v1/staff_security_ledger?source_key=eq.${encodeURIComponent(refundResult.sourceKey)}`, {
-                method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-            });
-            if(!ledgerRollback.ok) rollbackErrors.push(`refund ledger ${refundResult.voucher}: ${await ledgerRollback.text()}`);
-            const refundVoucherRollback = await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(refundResult.voucher)}`, {
-                method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-            });
-            if(!refundVoucherRollback.ok) rollbackErrors.push(`refund voucher ${refundResult.voucher}: ${await refundVoucherRollback.text()}`);
-        }
-        const salaryRollback = await fetch(`${c.url}/rest/v1/accounts?voucher_id=eq.${encodeURIComponent(voucher)}`, {
-            method: 'DELETE', headers: sbHeaders({ Prefer: 'return=minimal' })
-        });
-        if(!salaryRollback.ok) rollbackErrors.push(`salary voucher ${voucher}: ${await salaryRollback.text()}`);
-        if(rollbackErrors.length) throw new Error(`${error.message} Rollback was incomplete (${rollbackErrors.join('; ')}); reconcile before retrying.`);
-        throw error;
+        if(Array.isArray(rows) && rows.length === 1) return;
+        throw requestError;
+    }
+    if(!response.ok) {
+        const detail = await response.text();
+        if(detail.includes('PGRST202') || detail.includes('app_record_staff_salary_payment'))
+            throw new Error('Run sql/supabase_staff_payroll_payment_permissions.sql in Supabase SQL Editor, then refresh. ' + detail);
+        throw new Error('Salary payment: ' + detail);
     }
 }
 async function confirmPay() {
