@@ -12,6 +12,7 @@ PAGE_FILE['statements.html'] = 'reports';   // Financial Statements share the Bu
 const currentPageKey = () => PAGE_FILE[(location.pathname.split('/').pop() || 'index.html').toLowerCase()] || null;
 let ME = null;
 const can = (page, act) => !!(ME && ME.perms && String((ME.perms.pages || {})[page] || '').includes(act));
+const canPayStaffSalary = () => can('accounts', 'a');
 const flag = f => !!(ME && ME.perms && (ME.perms.flags || []).includes(f));
 const todayYmd = () => sbPakistanDate(0);
 function sbFirstPage(me) { const m = me || ME; for (const p of PAGES) if (m && m.perms && String((m.perms.pages || {})[p[0]] || '').includes('v')) return p[2]; return null; }
@@ -74,7 +75,7 @@ function denyDay(date, changing) {
     deny(ME.closedThrough && d <= ME.closedThrough ? `This day is closed (everything up to ${ME.closedThrough}). It can no longer be changed.` : 'You can change only the entries of the current open day.');
     return true;
 }
-// which function needs which permission (string = a/e/d on this page, '@flag' = special permission, function = decided at call time)
+// Action strings beginning with @ select a special permission check; salary payments require Accounts Add.
 const PAGE_GUARDS = {
     students: { addStudentClick: 'a', saveStudent: () => (document.getElementById('editOriginalAdm') && document.getElementById('editOriginalAdm').value ? 'e' : 'a'), editStudentByAdm: 'e', editStudent: 'e', deleteStudent: 'd' },
     increments: { saveOrUpdateIncrement: 'e', saveByIdx: 'e', saveAllIncrementsBatch: 'e', applyBulkToCheckedRows: 'e', bulkDeleteSelected: 'd' },
@@ -82,7 +83,7 @@ const PAGE_GUARDS = {
     followups: { saveCall: 'a', openCallModal: 'a', deleteLog: 'd', exportHistoryCsv: '@export', openAssignmentModal: '@assign', saveFamilyAssignments: '@assign' },
     books: { openTx: 'a', saveTx: 'a', deleteTx: 'd', openStudentSale: 'a', saveStudentSale: 'a', openImport: 'a', saveImp: 'a', openNewItem: 'a', saveNewItem: 'a', deleteMasterItem: 'd', openSettle: 'a', saveSettle: 'a', openPromise: 'a', savePromise: 'a', exportCsv: '@export', exportInventoryCsv: '@export', exportTxCsv: '@export' },
     accounts: { openEntry: 'a', startSettle: 'a', saveAgainstBills: 'a', saveEntry: () => (typeof editingId !== 'undefined' && editingId ? 'e' : 'a'), editEntry: 'e', quickEdit: 'e', saveQuickEdit: 'e', deleteEntry: 'd', exportCsv: '@export', exportDaybookCsv: '@export', exportFeeCsv: '@export' },
-    staff: { openStaff: 'a', saveStaff: 'a', deleteStaff: 'd', generatePayroll: 'a', openAdjust: 'e', saveAdjust: 'e', openRules: 'e', saveRules: 'e', openPay: 'e', paySalary: 'e', confirmPay: 'e', undoPay: 'e', removePayrollRow: 'd', exportCsv: '@export', exportStaffCsv: '@export', exportPayrollCsv: '@export', exportHistoryCsv: '@export' },
+    staff: { openStaff: 'a', saveStaff: 'a', deleteStaff: 'd', generatePayroll: 'a', openAdjust: 'e', saveAdjust: 'e', openRules: 'e', saveRules: 'e', openPay: '@salary-payment', paySalary: '@salary-payment', confirmPay: '@salary-payment', undoPay: 'e', removePayrollRow: 'd', exportCsv: '@export', exportStaffCsv: '@export', exportPayrollCsv: '@export', exportHistoryCsv: '@export' },
     settings: { addItem: 'a', addDefaults: 'a', addOther: 'a', deleteItem: 'd', deleteOther: 'd', openRename: 'e', saveRename: 'e', saveRules: 'e', saveLowStock: 'e', saveSchoolYear: 'e', upsertSingle: 'e', downloadBackup: '@export' },
     users: {
         openUser: () => (document.getElementById('uEditing') && document.getElementById('uEditing').value ? 'e' : 'a'),
@@ -96,7 +97,12 @@ function installGuards() {
     const hide = [];
     Object.keys(map).forEach(name => {
         const need = map[name], orig = window[name]; if (typeof orig !== 'function') return;
-        const ok = act => (typeof act === 'string' && act[0] === '@') ? flag(act.slice(1)) : can(page, act);
+        const ok = act => {
+            const required = typeof act === 'function' ? act() : act;
+            if(typeof required === 'boolean') return required;
+            if(required === '@salary-payment') return canPayStaffSalary();
+            return (typeof required === 'string' && required[0] === '@') ? flag(required.slice(1)) : can(page, required);
+        };
         if (typeof need === 'string' && !ok(need)) hide.push(`[onclick*="${name}("]`);
         window[name] = function (...a) {
             const act = typeof need === 'function' ? need() : need;
