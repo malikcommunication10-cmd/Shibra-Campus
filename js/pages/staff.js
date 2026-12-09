@@ -803,9 +803,8 @@ notify pgrst, 'reload schema';`;
 let staff = [], staffByKey = {}, payroll = [], payById = {}, payMap = {}, staffAdvances = [];
 let advanceSaveRequestId = null, advanceSaveRequestKey = '';
 let payrollPaymentRequests = new Map();
-let payrollReversalRequests = new Map();
 let staffExt = false, payrollOk = false, payrollPaymentAmountOk = false, paymentHistoryOk = false, attendanceOk = false, securityOk = false, incrementsOk = false, staffDeviceIdSetupOk = false, advanceOk = false;
-let payrollPaymentHistory = [], payrollPaymentReversals = [], paymentReversalsOk = false, paymentReversalsError = '';
+let payrollPaymentHistory = [];
 let payrollWaiverRequests = [], payrollWaiverRequestsReady = false, payrollWaiverRequestsError = '';
 let attendanceDeviceMappings = [];
 let attendanceRows = [], attendanceByStaff = {}, attendanceDrafts = {}, attendanceDirty = false, attendanceImportPlan = null;
@@ -1075,7 +1074,7 @@ async function initStaff() {
     });
     let c = getSupabaseConfig();
     try {
-        let [, sRes, pRes, staffProbe, payrollProbe, paymentAmountProbe, paymentHistoryRes, paymentReversalsRes, attendanceProbe, securityRes, incrementsRes, deviceMapRes, advanceColumnProbe, advancesRes, waiverRequestsRes] = await Promise.all([
+        let [, sRes, pRes, staffProbe, payrollProbe, paymentAmountProbe, paymentHistoryRes, attendanceProbe, securityRes, incrementsRes, deviceMapRes, advanceColumnProbe, advancesRes, waiverRequestsRes] = await Promise.all([
             settingsPromise,
             ERP.db.request('staff', 'select=*'),
             ERP.db.request('payroll', 'select=*'),
@@ -1083,7 +1082,6 @@ async function initStaff() {
             fetch(`${c.url}/rest/v1/payroll?select=working_days,absence_count,excused_leaves,late_count,excused_lates,late_deduction_days,late_deduction,attendance_days,salary_days,security_deduction&limit=1`, { headers: sbHeaders() }),
             fetch(`${c.url}/rest/v1/payroll?select=paid_amount&limit=1`, { headers: sbHeaders() }),
             ERP.db.request('staff_payroll_payments', 'select=*&order=created_at.desc'),
-            ERP.db.request('staff_payroll_payment_reversals', 'select=id,payment_id,amount,created_at&order=created_at.desc'),
             fetch(`${c.url}/rest/v1/staff_attendance?select=id,absence_exempt,late_exempt,time_in,time_out&limit=1`, { headers: sbHeaders() }),
             ERP.db.request('staff_security_ledger', 'select=*'),
             ERP.db.request('staff_salary_increments', 'select=*'),
@@ -1121,14 +1119,6 @@ async function initStaff() {
         if(!Array.isArray(payrollPaymentHistory)) {
             payrollPaymentHistory = [];
             paymentHistoryOk = false;
-        }
-        paymentReversalsOk = paymentReversalsRes.ok;
-        payrollPaymentReversals = paymentReversalsOk ? await paymentReversalsRes.json() : [];
-        paymentReversalsError = paymentReversalsOk ? '' : await paymentReversalsRes.text();
-        if(!Array.isArray(payrollPaymentReversals)) {
-            payrollPaymentReversals = [];
-            paymentReversalsOk = false;
-            paymentReversalsError = 'Payroll payment reversal history returned an invalid response.';
         }
         let pRows = pRes.ok ? await pRes.json() : null;
         payrollOk = pRes.ok && payrollProbe.ok && payrollPaymentAmountOk && paymentHistoryOk && Array.isArray(pRows);
@@ -2883,8 +2873,8 @@ function renderPayroll() {
             : `<button onclick="openPayrollWaiverRequest(${js(p.id)})" title="Request Admin approval to reduce deductions" class="px-2 py-1 text-[11px] bg-violet-50 hover:bg-violet-100 text-violet-700 rounded font-semibold">Request waiver</button>`
         : '';
     const acts = p => p.status === 'Paid'
-        ? `<button onclick="printSlip(${js(p.id)})" title="Salary slip" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button><button onclick="undoPay(${js(p.id)})" title="Undo latest payment" class="px-2 py-1 text-[11px] bg-amber-50 hover:bg-amber-100 text-amber-700 rounded font-semibold">Undo last</button>`
-        : `${waiverAction(p)}<button onclick="openAdjust(${js(p.id)})" title="Adjust salary" class="px-1.5 hover:bg-slate-100 rounded">✏️</button><button onclick="openPay(${js(p.id)})" class="px-2 py-1 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold">Pay</button>${p.paidAmount > 0 ? `<button onclick="undoPay(${js(p.id)})" title="Undo latest payment" class="px-2 py-1 text-[11px] bg-amber-50 hover:bg-amber-100 text-amber-700 rounded font-semibold">Undo last</button>` : `<button onclick="removePayrollRow(${js(p.id)})" title="Remove from this month" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}<button onclick="printSlip(${js(p.id)})" title="Salary slip" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button>`;
+        ? `<button onclick="printSlip(${js(p.id)})" title="Salary slip" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button>`
+        : `${waiverAction(p)}<button onclick="openAdjust(${js(p.id)})" title="Adjust salary" class="px-1.5 hover:bg-slate-100 rounded">✏️</button><button onclick="openPay(${js(p.id)})" class="px-2 py-1 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold">Pay</button>${p.paidAmount > 0 ? '' : `<button onclick="removePayrollRow(${js(p.id)})" title="Remove from this month" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}<button onclick="printSlip(${js(p.id)})" title="Salary slip" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button>`;
     $('prBody').innerHTML = list.length ? list.map(p => `<tr class="border-b hover:bg-slate-50 align-top">
         <td class="p-2.5"><div class="flex items-center gap-2">${avatar(p.name)}<div><div class="font-semibold text-slate-800">${esc(p.name)}</div><div class="text-[11px] text-slate-400">${esc(p.designation)}</div></div></div></td>
         <td class="p-2.5 text-right">${fmt(p.base)}</td><td class="p-2.5 text-right">${p.absenceCount ? `${fmt(p.absenceCount)}${p.excusedLeaves ? ` (${fmt(p.excusedLeaves)} excused)` : ''}${payrollWaivedLeaveDays(p) ? ` (${fmt(payrollWaivedLeaveDays(p))} waived)` : ''}` : '-'}</td>
@@ -3456,112 +3446,11 @@ async function confirmPay() {
     } catch (e) { console.error(e); toast(`Stopped after ${done} payment(s): ${e.message}`, false); }
     await initStaff(); showTab('payroll');
 }
-function undoPay(id) {
-    const p = payById[id];
-    if(!p || p.paidAmount <= 0) return;
-    if(!paymentReversalsOk) {
-        const missingTable = paymentReversalsError.includes('PGRST205')
-            || (paymentReversalsError.includes('staff_payroll_payment_reversals') && /schema cache|does not exist|not found/i.test(paymentReversalsError));
-        toast(missingTable
-            ? 'Payroll undo requires the audited payment-reversal migration. Ask the owner to apply the payroll undo SQL, then refresh.'
-            : `Could not load payroll reversal history: ${paymentReversalsError || 'unknown error'}`, false);
-        return;
-    }
-    const reversedByPayment = new Map();
-    payrollPaymentReversals.forEach(reversal => {
-        const key = String(reversal.payment_id);
-        reversedByPayment.set(key, (reversedByPayment.get(key) || 0) + (Number(reversal.amount) || 0));
-    });
-    const payment = payrollPaymentHistory
-        .filter(row => String(row.payroll_id) === String(p.id))
-        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || Number(b.id) - Number(a.id))
-        .find(row => Number(row.amount) - (reversedByPayment.get(String(row.id)) || 0) > 0.005);
-    if(!payment) {
-        toast('No unreversed salary payment was found. Refresh payroll and reconcile the payment history.', false);
-        return;
-    }
-    const paymentAmount = Math.round((Number(payment.amount) - (reversedByPayment.get(String(payment.id)) || 0)) * 100) / 100;
-    const paymentMode = String(payment.payment_mode || '').toLowerCase();
-    if(!Number.isFinite(paymentAmount) || paymentAmount <= 0 || !['cash', 'bank'].includes(paymentMode)) {
-        toast('The latest payment cannot be safely reversed. Check its payment history and supported mode (Cash/Bank).', false);
-        return;
-    }
-    const date = todayStr();
-    const reason = `Undo salary payment ${payment.voucher_no}`;
-    confirmBox(`Undo the remaining PKR ${fmt(paymentAmount)} of salary payment ${payment.voucher_no} to ${p.name} (${monthLabel(p.month)})?\n\nThis records an audited refund; the original payment stays in history. If its Accounts voucher was deleted, the workflow restores it before reversing.`, 'Yes, undo last', async () => {
-        showLoading('Reverting payment...');
-        const c = getSupabaseConfig();
-        const requestKey = String(payment.id);
-        let request = payrollReversalRequests.get(requestKey);
-        if(!request) {
-            request = { id: crypto.randomUUID(), date, paymentMode, amount: paymentAmount, reason };
-            payrollReversalRequests.set(requestKey, request);
-        }
-        try {
-            const readinessResponse = await fetch(`${c.url}/rest/v1/rpc/app_payroll_payment_undo_ready`, {
-                method: 'POST',
-                headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
-                body: '{}'
-            });
-            if(!readinessResponse.ok) {
-                const detail = await readinessResponse.text();
-                if(detail.includes('PGRST202') || detail.includes('app_payroll_payment_undo_ready'))
-                    throw new Error('Apply sql/supabase_staff_payroll_payment_undo_repair.sql in Supabase, then refresh before undoing payroll payments.');
-                throw new Error('Could not verify the audited payroll undo workflow: ' + detail);
-            }
-            if(await readinessResponse.json() !== true)
-                throw new Error('An active signed-in user is required to undo payroll payments.');
-            const securityRefundCheck = await fetch(
-                `${c.url}/rest/v1/staff_payroll_security_refunds?select=id&payment_id=eq.${encodeURIComponent(payment.id)}`,
-                { headers: sbHeaders() }
-            );
-            let rpc = 'app_reverse_payroll_payment';
-            if(securityRefundCheck.ok) {
-                const linkedRefunds = await securityRefundCheck.json();
-                if(!Array.isArray(linkedRefunds)) throw new Error('Could not verify linked payroll security refunds.');
-                rpc = 'app_reverse_payroll_payment_with_security';
-            } else {
-                const detail = await securityRefundCheck.text();
-                const optionalTableMissing = detail.includes('PGRST205')
-                    || (detail.includes('staff_payroll_security_refunds') && /schema cache|does not exist|not found/i.test(detail));
-                if(!optionalTableMissing) throw new Error('Could not verify linked payroll security refunds: ' + detail);
-            }
-            const response = await fetch(`${c.url}/rest/v1/rpc/${rpc}`, {
-                method: 'POST',
-                headers: sbHeaders({ ...JSON_H, Prefer: 'return=representation' }),
-                body: JSON.stringify({
-                    p_payment_id: payment.id,
-                    p_amount: request.amount,
-                    p_refund_date: request.date,
-                    p_payment_mode: request.paymentMode,
-                    p_request_id: request.id,
-                    p_reason: request.reason
-                })
-            });
-            if(!response.ok) {
-                const detail = await response.text();
-                payrollReversalRequests.delete(requestKey);
-                if(detail.includes('PGRST202') || detail.includes('app_reverse_payroll_payment'))
-                    throw new Error('Apply the audited payroll undo SQL/migration, then refresh. ' + detail);
-                throw new Error('Could not reverse salary payment: ' + detail);
-            }
-            const result = await response.json();
-            if(!result || !Number.isFinite(Number(result.reversal_id)) || !result.voucher_no)
-                throw new Error('The audited payroll reversal did not confirm the refund. Retry without changing anything.');
-            payrollReversalRequests.delete(requestKey);
-            toast(`Latest payment reversed. Refund voucher ${result.voucher_no} recorded${result.security_refund_reversal_voucher ? `; linked security reversal ${result.security_refund_reversal_voucher} recorded` : ''}.`);
-            await initStaff(); showTab('payroll');
-        } catch (e) {
-            toast(e.message || 'Could not reverse salary payment.', false);
-            hideLoading();
-        }
-    });
-}
 function removePayrollRow(id) {
     const p = payById[id];
     if(!p || p.status === 'Paid' || p.paidAmount > 0) return;
     if(payrollPaymentHistory.some(payment => String(payment.payroll_id) === String(p.id))) {
-        toast('This salary has payment history. Undo its payments before deleting the salary row.', false); return;
+        toast('This salary has payment history. Ask an Admin to delete its original voucher from Accounts first.', false); return;
     }
     confirmBox(`Remove ${p.name} from the ${monthLabel(p.month)} salary sheet?\n\nAny unpaid security deduction posted for this salary will also be removed from Staff Security Payable.`, 'Yes, remove', async () => {
         showLoading('Removing...');
@@ -3572,7 +3461,7 @@ function removePayrollRow(id) {
             if(!linkedPayments.ok) throw new Error('Could not verify salary payment history: ' + await linkedPayments.text());
             const paymentRows = await linkedPayments.json();
             if(!Array.isArray(paymentRows)) throw new Error('Salary payment history response was not a list.');
-            if(paymentRows.length) throw new Error('This salary has payment history. Undo its payments before deleting the salary row.');
+            if(paymentRows.length) throw new Error('This salary has payment history. Ask an Admin to delete its original voucher from Accounts first.');
 
             const linkedSecurity = await fetch(`${c.url}/rest/v1/staff_security_ledger?select=*&payroll_id=eq.${encodeURIComponent(p.id)}`, { headers: sbHeaders() });
             if(!linkedSecurity.ok) throw new Error('Could not verify linked security records: ' + await linkedSecurity.text());
