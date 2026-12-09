@@ -17,6 +17,7 @@ Use this checklist against a separate staging Supabase project before changing p
 3. Run `supabase_roles.sql` in staging as a database owner. Do not run it against production as part of this checklist.
 4. Run `supabase_followups_access.sql` to install the permission-checked, read-only Follow-up data function.
 5. Run `supabase_staff_attendance.sql` to create attendance, add the payroll calculation columns, and install RLS. Confirm existing payroll rows remain intact.
+   If salary payment history writes return SQLSTATE `42501`, run `supabase_staff_payroll_payment_permissions.sql` as a database owner and verify payment inserts with an account that has Staff → Edit. The table grants do not bypass its RLS policies.
 6. Run `supabase_require_previous_day_close.sql` in staging to add the opt-in role-based previous-day write gates.
 7. Run `supabase_reports_audit.sql` to install permission-checked report and audit functions plus write triggers. Confirm the built-in Admin role and any Admin user with a custom permission override have Reports and Audit Trail → View.
 8. Run each read-only statement in `supabase_staging_validation.sql` and review every result set. Missing required tables, disabled RLS, unexpected anonymous grants, missing policies, or missing helper functions are blockers.
@@ -33,6 +34,7 @@ SQL Editor checks typically run with elevated privileges and do **not** prove th
 - [ ] Follow-up-only role with View (and optionally Add) on Follow-up Calls, but no View on Students, Fees, or Accounts: can see accurate follow-up dues and record calls if permitted.
 - [ ] The follow-up-only role cannot directly SELECT students, fees, or accounts through PostgREST, and calling `app_followup_data()` without Follow-up View returns a permission error.
 - [ ] A Reports-only role can use `app_business_reports()` but cannot directly SELECT source tables; a role without Reports View is denied.
+- [ ] Business Reports returns `report_schema_version` 2; period tuition, lifetime balances, annual-fund totals, active/left fee breakdowns, and zero-receipt student lists reconcile with source records.
 - [ ] An Audit-only role can use `app_audit_events()` but cannot directly SELECT, insert, update, or delete `audit_log`; a role without Audit View is denied.
 - [ ] Create, edit, and delete disposable records in students, fees, accounts, staff, payroll/attendance, books, settings, users/roles, and follow-ups; verify each action creates the correct actor, table, operation, row key, and changed fields in the audit report.
 - [ ] Staff roles can add daily attendance only with add permission and correct existing marks only with edit permission; view-only users cannot write attendance.
