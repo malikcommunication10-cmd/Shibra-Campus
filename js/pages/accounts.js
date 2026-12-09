@@ -117,9 +117,12 @@ function normalize(row, idx) {
     const from = String(row.from_account || '').trim(), to = String(row.to_account || '').trim();
     const desc = String(row.description || '').trim(), rem = String(row.remarks || '').trim();
     const up = id.toUpperCase();
-    let e = { id, idx, date: String(row.date || '').slice(0, 10), raw: row, notes: rem, legacy: false, isFee: false, isLiabilitySettlement: false, isPartnerWithdrawal: false, isFixedAsset: false, isSecurityRefund: securityRefundVouchers.has(id), manual: false, wallet2: null, fee: null };
+    let e = { id, idx, date: String(row.date || '').slice(0, 10), raw: row, notes: rem, legacy: false, isFee: false, isLiabilitySettlement: false, isPartnerWithdrawal: false, isFixedAsset: false, isSecurityRefund: securityRefundVouchers.has(id), isPayroll: false, manual: false, wallet2: null, fee: null };
 
     const mb = up.match(/^(AR|AP)-\d+$/), ms = up.match(/^((?:AR|AP|BK)-\d+)-/);
+    e.isPayroll = up.startsWith('SAL-') || partyKey(to) === partyKey('Staff Salary')
+        || /^salary payment$/i.test(from)
+        || /^Payroll payment(?: reversal)?$/i.test(desc);
 
     if(mb) {
 
@@ -733,7 +736,7 @@ function daybookRows(applyFilters = true) {
     });
 }
 function isDaybookEntryDeletable(e) {
-    if(!e || e.isFixedAsset || e.isSecurityRefund) return false;
+    if(!e || e.isFixedAsset || e.isSecurityRefund || e.isPayroll) return false;
     if(String(e.id || '').toUpperCase().startsWith('ADV-')) return false;
     if((e.kind === 'bill_raised' || e.kind === 'bill_received') && entries.some(x => x.billRef === e.id)) return false;
     return true;
@@ -802,7 +805,7 @@ function renderDaybook() {
         const entryMeta = fixedAssetEntryMeta(e);
         let kindBadge = `<span class="px-2 py-0.5 rounded-md border ${entryMeta.cls}">${entryMeta.label}</span>${e.isFee ? '<span class="ml-1 px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200">Fee</span>' : ''}`;
         let acct = e.kind === 'transfer' ? `${WALLETS[e.wallet].icon} → ${WALLETS[e.wallet2].icon}` : `${WALLETS[e.wallet].icon} ${WALLETS[e.wallet].label}`;
-        let canEdit = e.manual && !e.isSecurityRefund && !e.isFixedAsset;
+        let canEdit = e.manual && !e.isSecurityRefund && !e.isFixedAsset && !e.isPayroll;
         const balanceClass = balance < 0 ? 'text-rose-700' : 'text-indigo-900';
         const transferNote = isAllWalletTransfer ? `<div class="text-[11px] text-slate-500">Account transfer · PKR ${fmt(e.amount)}</div>` : '';
         const canDelete = isDaybookEntryDeletable(e);
@@ -818,8 +821,8 @@ function renderDaybook() {
             <td class="p-2.5 text-right font-bold ${balanceClass} whitespace-nowrap">PKR ${fmt(balance)}</td>
             <td class="p-2.5 whitespace-nowrap no-print">
                 <button onclick="printVoucher(${esc(JSON.stringify(e.id))})" title="Print voucher" class="px-1.5 hover:bg-slate-100 rounded">🖨️</button>
-                ${e.isFixedAsset ? '<span class="text-[10px] text-slate-400">Managed in Assets</span>' : e.isSecurityRefund ? '<span class="text-[10px] text-slate-400">Managed by Payroll</span>' : canEdit ? `<button onclick="editEntry(${esc(JSON.stringify(e.id))})" title="Edit" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>` : `<button onclick="quickEdit(${esc(JSON.stringify(e.id))})" title="Edit account / date / amount" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>`}
-                ${e.isSecurityRefund || e.isFixedAsset ? '' : `<button onclick="deleteEntry(${esc(JSON.stringify(e.id))})" title="Delete" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}
+                ${e.isFixedAsset ? '<span class="text-[10px] text-slate-400">Managed in Assets</span>' : e.isSecurityRefund || e.isPayroll ? '<span class="text-[10px] text-slate-400">Managed by Payroll</span>' : canEdit ? `<button onclick="editEntry(${esc(JSON.stringify(e.id))})" title="Edit" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>` : `<button onclick="quickEdit(${esc(JSON.stringify(e.id))})" title="Edit account / date / amount" class="px-1.5 hover:bg-slate-100 rounded">✏️</button>`}
+                ${e.isSecurityRefund || e.isFixedAsset || e.isPayroll ? '' : `<button onclick="deleteEntry(${esc(JSON.stringify(e.id))})" title="Delete" class="px-1.5 hover:bg-rose-50 rounded">🗑️</button>`}
             </td></tr>`;
     };
     if(!shown.length) {
@@ -1615,6 +1618,7 @@ async function savePartnerWithdrawal() {
 function editEntry(id) {
     let e = entryById[id]; if(!e) return;
     if(id.toUpperCase().startsWith('ADV-')) { toast('Edit this advance from the Staff page so its account voucher stays linked.', false); return; }
+    if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(!e.manual) return;
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
     if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
@@ -1629,6 +1633,7 @@ function editEntry(id) {
 function quickEdit(id) {
     const e = entryById[id]; if(!e) return;
     if(id.toUpperCase().startsWith('ADV-')) { toast('Edit this advance from the Staff page so its account voucher stays linked.', false); return; }
+    if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
     if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
     $('qeVid').value = id; $('qeDate').value = e.date; $('qeAmount').value = e.amount; $('qeNotes').value = e.notes || '';
@@ -1641,6 +1646,7 @@ function quickEdit(id) {
 function closeQuickEdit() { $('qeModal').classList.add('hidden'); }
 async function saveQuickEdit() {
     const id = $('qeVid').value, e = entryById[id]; if(!e) return;
+    if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(e.isFixedAsset) { toast('Manage this transaction from the Assets tab so the asset register stays in sync.', false); return; }
     if(e.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
     const date = $('qeDate').value, amt = parseFloat($('qeAmount').value) || 0, w = $('qeWallet').value, notes = $('qeNotes').value.trim();
@@ -1737,6 +1743,7 @@ async function saveEntry() {
 
     let id = editingId || genVoucherNo(kind);
     let oldEntry = editingId ? entryById[editingId] : null;
+    if(oldEntry && oldEntry.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; it cannot be edited in Accounts.', false); return; }
     if(oldEntry && oldEntry.isSecurityRefund) { toast('This refund is linked to the staff security ledger. Undo it from Staff & Payroll instead.', false); return; }
     if(oldEntry && oldEntry.legacy) id = genVoucherNo(kind);   // old-format entry gets converted to the new format
 
@@ -1828,6 +1835,7 @@ function deleteSelectedDaybookEntries() {
 
 function deleteEntry(id) {
     let e = entryById[id]; if(!e) return;
+    if(e.isPayroll) { toast('Manage this salary voucher from Staff & Payroll; use Undo last to reverse a payment.', false); return; }
     if(id.toUpperCase().startsWith('ADV-')) {
         if(!staffAdvanceReady) { toast('Cannot verify advance recoveries. Run the staff advance SQL and refresh before deleting this voucher.', false); return; }
         const advance = staffAdvancesByVoucher.get(id.toUpperCase());
@@ -1853,7 +1861,7 @@ function deleteEntry(id) {
                     method: 'POST',
                     headers: sbHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({
-                        p_advance_id: (staffAdvancesByVoucher.get(id.toUpperCase()) || {}).id || null,
+                        p_advance_id: null,
                         p_voucher_id: id
                     })
                 })
